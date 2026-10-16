@@ -19,6 +19,60 @@ highlighting in the preview, and `zoxide` (optional) powers `z`.
 a() { local f=$(mktemp); alexandria --cwd-file="$f" "$@"; cd -- "$(cat "$f")"; rm -f -- "$f"; }
 ```
 
+### Picker mode
+
+`--pick MODE` runs Alexandria as a file chooser. When you choose, it prints the paths (one per line)
+and exits 0. If you cancel (`q`, the Cancel button, or `Esc` with nothing left to clear), it exits 1.
+
+| Mode | Picks | Enter |
+| --- | --- | --- |
+| `file` / `files` | one / several files (`Space`, `v` to select) | enters directories, chooses files |
+| `dir` / `dirs` | one / several directories | chooses the hovered directory; `l` descends, `Ctrl-Enter` picks the cwd |
+| `save` | a path to save to | prompt opens with the suggested name; `Esc` to browse, `Ctrl-s` to reopen |
+
+```sh
+alexandria --pick file ~/Downloads                        # start in a directory
+alexandria --pick save ~/Documents/report.pdf             # suggested name report.pdf
+alexandria --pick files --filter '*.png' --filter '*.jpg' # F toggles the filter
+alexandria --pick dir --chooser-file /tmp/out             # write to a file instead of stdout
+```
+
+In save mode, choosing an existing file asks before overwriting. Typing a directory in the prompt
+goes there. Nothing is written to the chosen path; that's left to the caller.
+
+`--title`, `--accept-label` and `--parent-window` exist for the portal backend below.
+
+### As the system file chooser (Chrome, Firefox, Flatpak apps…)
+
+`alexandria.portal` is an [xdg-desktop-portal](https://flatpak.github.io/xdg-desktop-portal/)
+FileChooser backend. When an app opens an upload, open or save dialog through the portal,
+the backend runs `alexandria --pick` and passes back what you chose. Only the file chooser is
+rerouted; every other portal still uses the desktop's own backend.
+
+```sh
+data/portal/install.sh              # asks for sudo once, to add the .portal file
+data/portal/install.sh --uninstall  # back to the GNOME/KDE dialog
+```
+
+The installer:
+- adds a systemd user unit and a D-Bus activation file
+- copies your desktop's `*-portals.conf` into `~/.config/xdg-desktop-portal/` and adds
+  `org.freedesktop.impl.portal.FileChooser=alexandria`
+- installs `/usr/share/xdg-desktop-portal/portals/alexandria.portal`, the only place the portal
+  looks for backends
+- restarts `xdg-desktop-portal`
+
+Then restart Chrome.
+
+Details:
+- Type filters (MIME types or globs) become `--filter` globs.
+- When the app doesn't suggest a folder, the picker opens in the last folder you picked from.
+- If the app gives up on the dialog, the picker window closes.
+- On Wayland, the picker attaches to the window that asked for it.
+- `SaveFiles` (saving several files at once) asks for a folder.
+- Set `ALEXANDRIA_PICKER` in the unit's environment to launch something other than
+  `python3 -m alexandria`. Logs: `journalctl --user -u alexandria-portal`.
+
 ## Keys
 
 Press `~` (or F1) in the app for the full list. Multi-key sequences (`g…`, `c…`, `,…`)

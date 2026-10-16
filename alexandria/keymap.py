@@ -133,3 +133,35 @@ def pretty_seq(seq):
         else:
             out.append(k)
     return " ".join(out) if len(out) > 1 and any(len(x) > 1 for x in out) else "".join(out)
+
+
+def picker_keymap(picker):
+    """Bindings that replace the defaults while running as a file chooser."""
+    if picker.mode == "save":
+        enter = "Enter directory / save over file"
+    elif picker.wants_dir:
+        enter = "Choose hovered (or current) directory"
+    else:
+        enter = "Enter directory / choose file"
+    keys = [
+        (["<Enter>", "o"], "pick", (), enter, "Picker"),
+        (["q"], "quit", (), "Cancel", "Picker"),
+    ]
+    if picker.wants_dir:
+        keys.append((["<C-Return>"], "pick_cwd", (), "Choose the current directory", "Picker"))
+    if picker.mode == "save":
+        keys.append((["<C-s>"], "save_prompt", (), "Save as…", "Picker"))
+    if picker.filters:
+        keys.append((["F"], "toggle_type_filter", (), "Toggle file type filter", "Picker"))
+    return keys
+
+
+def with_overrides(keymap, overrides):
+    """overrides first, then keymap minus any sequences the overrides take."""
+    taken = {s for seqs, *_ in overrides for s in seqs}
+    out = list(overrides)
+    for seqs, *rest in keymap:
+        seqs = [s for s in seqs if s not in taken]
+        if seqs:
+            out.append((seqs, *rest))
+    return out

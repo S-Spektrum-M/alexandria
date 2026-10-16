@@ -10,7 +10,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 from . import fileops
 from .column import FileColumn
 from .git import GitTracker, find_root
-from .keymap import KEYMAP, KeyTrie, pretty_seq
+from .keymap import KEYMAP, KeyTrie, picker_keymap, pretty_seq, with_overrides
 from .model import (
     SORT_LABELS,
     collapse_home,
@@ -66,16 +66,18 @@ class Tab:
 
 
 class Window(Adw.ApplicationWindow):
-    def __init__(self, app, path, cwd_file=None):
+    def __init__(self, app, path, cwd_file=None, picker=None, focus=None):
         super().__init__(application=app, title="Alexandria", default_width=1280, default_height=760)
         self.cwd_file = cwd_file
+        self.picker = picker
+        self.type_filter_on = bool(picker and picker.filters)
 
         self.show_hidden = False
         self.sort_by = "natural"
         self.sort_reverse = False
         self.dirs_first = True
 
-        self.tabs = [Tab(path)]
+        self.tabs = [Tab(path, {path: focus} if focus else None)]
         self.tab_index = 0
         self.yanked = []
         self.yank_cut = False
@@ -90,7 +92,8 @@ class Window(Adw.ApplicationWindow):
         self.find_query = ""
         self.find_dir = 1
 
-        self.trie = KeyTrie(KEYMAP)
+        self.keymap = with_overrides(KEYMAP, picker_keymap(picker)) if picker else KEYMAP
+        self.trie = KeyTrie(self.keymap)
         self.keybuf = []
         self.prompt_state = None
         self.confirm_cb = None
@@ -111,6 +114,16 @@ class Window(Adw.ApplicationWindow):
 
         self.load_tab()
 
+        if picker:
+            self.set_title(picker.title)
+            if picker.parent_window:
+                self.connect("realize", self._attach_to_parent)
+            if picker.mode == "save":
+                GLib.idle_add(self.act_save_prompt)
+            else:
+                hint = "Ctrl-Enter picks the current directory" if picker.wants_dir else "Enter to choose"
+                self.message(f"{hint} · q to cancel", timeout=8)
+
     # ------------------------------------------------------------------ UI
 
     def _build_ui(self):
@@ -120,6 +133,14 @@ class Window(Adw.ApplicationWindow):
         header.set_title_widget(self.path_label)
         self.tabs_box = Gtk.Box(spacing=4)
         header.pack_start(self.tabs_box)
+        if self.picker:
+            cancel_btn = Gtk.Button(label="Cancel", focusable=False)
+            cancel_btn.connect("clicked", lambda *_: self.close())
+            header.pack_start(cancel_btn)
+            pick_btn = Gtk.Button(label=self.picker.button_label, focusable=False)
+            pick_btn.add_css_class("suggested-action")
+            pick_btn.connect("clicked", self._on_pick_button)
+            header.pack_end(pick_btn)
         help_btn = Gtk.Button(icon_name="input-keyboard-symbolic", tooltip_text="Keybindings (~)", focusable=False)
         help_btn.connect("clicked", lambda *_: self.act_help())
         header.pack_end(help_btn)
@@ -190,7 +211,7 @@ class Window(Adw.ApplicationWindow):
 
     def _build_help(self):
         groups = {}
-        for seqs, action, _args, desc, group in KEYMAP:
+        for seqs, action, _args, desc, group in self.keymap:
             if desc is None:
                 continue
             label = "1 … 9" if action == "tab_switch" else "  ".join(pretty_seq(s) for s in seqs)
@@ -331,6 +352,8 @@ class Window(Adw.ApplicationWindow):
         self._flag(entries)
         if tab.filter:
             entries = [e for e in entries if smart_match(tab.filter, e.name)]
+        if self.type_filter_on:
+            entries = [e for e in entries if e.is_dir or self.picker.matches(e.name)]
         self.entries = entries
 
         if focus is None:
@@ -341,7 +364,7 @@ class Window(Adw.ApplicationWindow):
         self.cursor = max(0, index)
         self.listed_dir = cwd
 
-        placeholder = err or ("no matches" if tab.filter else "empty")
+        placeholder = err or ("no matches" if tab.filter or self.type_filter_on else "empty")
         self.cur_col.set_entries(entries, self.cursor if entries else -1, placeholder)
 
         if par is None:
@@ -534,6 +557,8 @@ class Window(Adw.ApplicationWindow):
             right.append(f"{len(self.yanked)} {'cut' if self.yank_cut else 'yanked'}")
         if tab.filter:
             right.append(f"filter: {tab.filter}")
+        if self.picker and self.picker.filters:
+            right.append("type: " + (" ".join(self.picker.filters) if self.type_filter_on else "all"))
         if self.show_hidden:
             right.append("hidden")
         status = self.git.get(self.git_root) if self.listed_dir else None
@@ -572,7 +597,11 @@ class Window(Adw.ApplicationWindow):
     def _on_current_activated(self, _col, pos):
         self.cursor = pos
         self._cursor_moved(scroll=False)
-        self.act_open()
+        h = self.hovered()
+        if self.picker and h and h.is_dir:
+            self.cd(h.path)  # double-click descends even when picking directories
+        else:
+            self.act_open()
 
     def _on_parent_clicked(self, col, pos):
         e = col.store.get_item(pos)
@@ -780,6 +809,9 @@ class Window(Adw.ApplicationWindow):
             self.act_open()
 
     def act_open(self):
+        if self.picker:
+            self.act_pick()
+            return
         h = self.hovered()
         if not h:
             return
@@ -942,6 +974,9 @@ class Window(Adw.ApplicationWindow):
 
     def act_escape(self):
         tab = self.tab
+        if self.picker and not (self.visual_anchor is not None or tab.marks or tab.filter or self.find_query):
+            self.close()  # nothing left to clear: Esc cancels, like a dialog
+            return
         if self.visual_anchor is not None:
             self.visual_anchor = None
         elif tab.marks:
@@ -1221,6 +1256,109 @@ class Window(Adw.ApplicationWindow):
     def act_tab_cycle(self, d):
         if len(self.tabs) > 1:
             self.act_tab_switch((self.tab_index + d) % len(self.tabs))
+
+    # picker
+
+    def act_pick(self):
+        picker = self.picker
+        if not picker:
+            return
+        h = self.hovered()
+        if picker.mode == "save":
+            if h and h.is_dir:
+                self.cd(h.path)
+            else:
+                self.act_save_prompt(h.name if h else None)
+            return
+        marks = self.tab.marks
+        if marks:
+            paths = [p for p in sorted(marks) if os.path.isdir(p) == picker.wants_dir]
+            if not paths:
+                self.message(f"No {'directories' if picker.wants_dir else 'files'} selected", error=True)
+                return
+            self._finish_pick(paths)
+        elif picker.wants_dir:
+            self._finish_pick([h.path if h and h.is_dir else self.tab.cwd])
+        elif h and h.is_dir:
+            self.cd(h.path)
+        elif h:
+            self._finish_pick([h.path])
+
+    def act_pick_cwd(self):
+        self._finish_pick([self.tab.cwd])
+
+    def act_save_prompt(self, name=None):
+        picker = self.picker
+        if name is None:
+            name = picker.name
+        stem = os.path.splitext(name)[0]
+
+        def submit(text):
+            text = text.strip()
+            if not text:
+                return
+            path = os.path.normpath(os.path.join(self.tab.cwd, os.path.expanduser(text)))
+            if os.path.isdir(path):
+                self.cd(path)
+                self.act_save_prompt()  # typed a folder: go there, keep asking for the name
+                return
+            parent = os.path.dirname(path)
+            if not os.path.isdir(parent):
+                self.message(f"No such directory: {collapse_home(parent)}", error=True)
+                self.act_save_prompt(text)
+                return
+            picker.name = os.path.basename(path)
+            if os.path.lexists(path):
+                self.confirm(f"Overwrite {picker.name}?", lambda: self._finish_pick([path]))
+            else:
+                self._finish_pick([path])
+
+        def cancel():
+            # Keep what was typed for the next Ctrl-s.
+            picker.name = self.cmd_entry.get_text().strip() or picker.name
+            self.message("Ctrl-s to save · q to cancel")
+
+        self.prompt("Save as", name, on_submit=submit, on_cancel=cancel,
+                    select=(0, len(stem)), complete=True)
+
+    def _finish_pick(self, paths):
+        if len(paths) > 1 and not self.picker.multiple:
+            self.message("Only one item can be chosen (Esc clears the selection)", error=True)
+            return
+        self.picker.result = paths
+        self.close()
+
+    def _attach_to_parent(self, *_):
+        """Make the picker transient for the app that asked (Wayland, via xdg-foreign)."""
+        kind, _, handle = self.picker.parent_window.partition(":")
+        if kind != "wayland" or not handle:
+            return
+        try:
+            import gi
+
+            gi.require_version("GdkWayland", "4.0")
+            from gi.repository import GdkWayland
+
+            surface = self.get_surface()
+            if isinstance(surface, GdkWayland.WaylandToplevel):
+                surface.set_transient_for_exported(handle)
+        except (ImportError, ValueError):
+            pass
+
+    def _on_pick_button(self, *_):
+        if self.prompt_state:
+            self._on_prompt_submit(self.cmd_entry)
+        elif self.confirm_cb:
+            return
+        elif self.picker.mode == "save":
+            self.act_save_prompt()
+        else:
+            self.act_pick()
+
+    def act_toggle_type_filter(self):
+        self.type_filter_on = not self.type_filter_on
+        self.reload()
+        self.message("File type filter " + ("on" if self.type_filter_on else "off"))
 
     # app
 
