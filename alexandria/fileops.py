@@ -110,8 +110,24 @@ def _remove(path):
         os.unlink(path)
 
 
-def _transfer(src, target, cut, progress=None, item_size=0):
-    """Stage a complete item before replacement; retain recoverable backups."""
+def _keep_replaced(backup, target, stage_dir):
+    """Trash a replaced item under its own name. Returns the path it was
+    trashed from (to find it in the trash later), or "" if it couldn't be."""
+    named = os.path.join(stage_dir, os.path.basename(target))
+    try:
+        os.rename(backup, named)
+        Gio.File.new_for_path(named).trash(None)
+    except (OSError, GLib.Error):
+        return ""  # the caller's cleanup deletes it, as without keep_replaced
+    return named
+
+
+def _transfer(src, target, cut, progress=None, item_size=0, keep_replaced=False):
+    """Stage a complete item before replacement; retain recoverable backups.
+
+    Returns (moved, replaced): moved is True when src was renamed into place.
+    replaced is None if target didn't exist, else the path the old target was
+    trashed from (keep_replaced), or "" if it was deleted."""
     if progress:
         progress.check()
     stage_dir = tempfile.mkdtemp(prefix=".alexandria-transfer-", dir=os.path.dirname(target))
@@ -119,6 +135,7 @@ def _transfer(src, target, cut, progress=None, item_size=0):
     backup = os.path.join(stage_dir, "previous")
     moved = False
     committed = False
+    replaced = None
     try:
         if cut:
             try:
@@ -177,11 +194,17 @@ def _transfer(src, target, cut, progress=None, item_size=0):
         if moved and os.path.lexists(staged):
             pass
         else:
+            if committed and os.path.lexists(backup):
+                replaced = _keep_replaced(backup, target, stage_dir) if keep_replaced else ""
             shutil.rmtree(stage_dir)
+    return moved, replaced
 
 
-def paste(sources, dest_dir, cut, overwrite, progress=None):
-    """Copy or move sources into dest_dir. Returns (done, errors)."""
+def paste(sources, dest_dir, cut, overwrite, progress=None, journal=None):
+    """Copy or move sources into dest_dir. Returns (done, errors).
+
+    With a journal (see undo.Journal), replaced items go to the trash
+    instead of being deleted, and each finished item is recorded."""
     done, errors = 0, []
     sizes = {}
     if progress:
@@ -218,8 +241,11 @@ def paste(sources, dest_dir, cut, overwrite, progress=None):
             if os.path.isdir(target) and not os.path.islink(target):
                 if os.path.commonpath([real_src, os.path.realpath(target)]) == os.path.realpath(target):
                     raise OSError("cannot overwrite a source's ancestor")
-            _transfer(src, target, cut, progress, sizes.get(src, 0))
+            moved, replaced = _transfer(src, target, cut, progress, sizes.get(src, 0),
+                                        keep_replaced=journal is not None)
             done += 1
+            if journal is not None:
+                journal.transferred(src, target, cut, moved, replaced)
         except Cancelled:
             progress.cancelled = True
             break
@@ -231,12 +257,14 @@ def paste(sources, dest_dir, cut, overwrite, progress=None):
     return done, errors
 
 
-def trash(paths):
+def trash(paths, journal=None):
     done, errors = 0, []
     for p in paths:
         try:
             Gio.File.new_for_path(p).trash(None)
             done += 1
+            if journal is not None:
+                journal.trashed(p)
         except GLib.Error as e:
             errors.append(f"{os.path.basename(p)}: {e.message}")
     return done, errors
@@ -255,11 +283,15 @@ def delete(paths):
 
 def create(cwd, name):
     """Create a file, or a directory if name ends with '/'. Returns the
-    first path component (to focus) and raises OSError on failure."""
+    first path component (to focus) and the outermost path this created,
+    and raises OSError on failure."""
     is_dir = name.endswith("/")
-    path = os.path.join(cwd, os.path.expanduser(name))
-    if os.path.lexists(path.rstrip("/")):
+    path = os.path.normpath(os.path.join(cwd, os.path.expanduser(name)))
+    if os.path.lexists(path):
         raise FileExistsError(f"{name} already exists")
+    created = path
+    while not os.path.lexists(os.path.dirname(created)):
+        created = os.path.dirname(created)
     if is_dir:
         os.makedirs(path)
     else:
@@ -267,8 +299,43 @@ def create(cwd, name):
         os.makedirs(parent, exist_ok=True)
         with open(path, "x"):
             pass
-    rel = os.path.relpath(path.rstrip("/"), cwd)
-    return rel.split(os.sep)[0]
+    rel = os.path.relpath(path, cwd)
+    return rel.split(os.sep)[0], created
+
+
+def restore_from_trash(uri, dest):
+    """Move a trashed item (a trash:// URI) back to dest, never overwriting."""
+    try:
+        Gio.File.new_for_uri(uri).move(
+            Gio.File.new_for_path(dest), Gio.FileCopyFlags.NOFOLLOW_SYMLINKS, None, None, None
+        )
+    except GLib.Error as e:
+        raise OSError(e.message) from None
+
+
+def find_in_trash(paths, since):
+    """Map each original path to the trash:// URI of its newest copy in the
+    trash deleted at or after `since` (a Unix time). Missing paths are left out."""
+    wanted = set(paths)
+    found = {}
+    root = Gio.File.new_for_uri("trash:///")
+    try:
+        children = root.enumerate_children(
+            "standard::name,trash::orig-path,trash::deletion-date",
+            Gio.FileQueryInfoFlags.NONE, None,
+        )
+        for info in children:
+            orig = info.get_attribute_byte_string("trash::orig-path")
+            if orig not in wanted:
+                continue
+            date = info.get_deletion_date()
+            when = date.to_unix() if date else 0
+            # Deletion dates have one-second resolution.
+            if when >= int(since) - 1 and when >= found.get(orig, (-1, None))[0]:
+                found[orig] = (when, root.get_child(info.get_name()).get_uri())
+    except GLib.Error:
+        pass
+    return {orig: uri for orig, (_when, uri) in found.items()}
 
 
 def rename(path, new_name):

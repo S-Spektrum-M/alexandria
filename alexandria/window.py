@@ -9,7 +9,7 @@ import time
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from . import clipboard as file_clipboard
-from . import fileops
+from . import fileops, undo
 from .column import FileColumn
 from .git import GitTracker, find_root
 from .keymap import KEYMAP, KeyTrie, picker_keymap, pretty_seq, with_overrides
@@ -51,6 +51,10 @@ def key_name(keyval, state):
     return None
 
 
+def _count(paths):
+    return os.path.basename(paths[0]) if len(paths) == 1 else f"{len(paths)} items"
+
+
 def smart_match(query, name):
     if query != query.lower():
         return query in name
@@ -87,6 +91,7 @@ class Window(Adw.ApplicationWindow):
         self.clip_generation = 0
         self.pending_operations = 0
         self.transfer_progress = None
+        self.undo = undo.UndoStack()
 
         self.entries = []
         self.cursor = 0
@@ -1143,12 +1148,24 @@ class Window(Adw.ApplicationWindow):
                         self.yanked, self.yank_cut = [], False
 
             progress = fileops.TransferProgress()
+            journal = undo.Journal()
             verb = "Moved" if cut else "Copied"
+            label = f"{'move' if cut else 'copy'} of {_count(sources)}"
+
+            def work():
+                result = fileops.paste(sources, dest, cut, overwrite, progress, journal)
+                journal.finish()
+                return result
+
+            def finished(result):
+                self.undo.push(label, journal.steps)
+                then(result)
+
             self.message(f"{'Moving' if cut else 'Copying'} {len(sources)} item(s)…", timeout=0)
             self.run_task(
-                lambda: fileops.paste(sources, dest, cut, overwrite, progress),
+                work,
                 lambda n: f"{verb} {n} item{'s' * (n != 1)}",
-                then,
+                finished,
                 progress=progress,
             )
 
@@ -1160,7 +1177,15 @@ class Window(Adw.ApplicationWindow):
             return
         self.visual_anchor = None
         self.tab.marks.clear()
-        self.run_task(lambda: fileops.trash(targets), lambda n: f"Trashed {n} item{'s' * (n != 1)}")
+        journal = undo.Journal()
+
+        def work():
+            result = fileops.trash(targets, journal)
+            journal.finish()
+            return result
+
+        self.run_task(work, lambda n: f"Trashed {n} item{'s' * (n != 1)}",
+                      lambda _r: self.undo.push(f"trash of {_count(targets)}", journal.steps))
 
     def act_delete(self):
         targets = self.targets()
@@ -1171,7 +1196,13 @@ class Window(Adw.ApplicationWindow):
         def yes():
             self.visual_anchor = None
             self.tab.marks.clear()
-            self.run_task(lambda: fileops.delete(targets), lambda n: f"Deleted {n} item{'s' * (n != 1)}")
+            def deleted(result):
+                if result[0]:
+                    self.undo.push_irreversible(f"permanent delete of {_count(targets)}",
+                                                "permanent deletes can't be undone")
+
+            self.run_task(lambda: fileops.delete(targets), lambda n: f"Deleted {n} item{'s' * (n != 1)}",
+                          deleted)
 
         self.confirm(f"Permanently delete {what}?", yes)
 
@@ -1181,10 +1212,11 @@ class Window(Adw.ApplicationWindow):
             if not name:
                 return
             try:
-                focus = fileops.create(self.tab.cwd, name)
+                focus, created = fileops.create(self.tab.cwd, name)
             except OSError as e:
                 self.message(str(e.strerror or e), error=True)
                 return
+            self.undo.push(f"creation of {name}", [undo.Made(created)])
             self.reload(focus=focus)
             self.message(f"Created {name}")
 
@@ -1206,9 +1238,34 @@ class Window(Adw.ApplicationWindow):
             except OSError as e:
                 self.message(str(e.strerror or e), error=True)
                 return
+            renamed = os.path.join(os.path.dirname(h.path), focus)
+            self.undo.push(f"rename of {h.name}", [undo.Renamed(h.path, renamed)])
             self.reload(focus=focus)
 
         self.prompt("Rename", h.name, on_submit=submit, select=(0, end))
+
+    def act_undo(self):
+        if self.pending_operations:
+            self.message("Wait for the current file operation to finish", error=True)
+            return
+        group = self.undo.peek()
+        if group is None:
+            self.message("Nothing to undo")
+            return
+        if group.irreversible:
+            self.undo.groups.remove(group)
+            self.message(f"Can't undo the {group.label}: {group.irreversible}. "
+                         "Press u again to undo earlier changes.", error=True, timeout=8)
+            return
+        total = len(group.steps)
+        progress = fileops.TransferProgress()
+
+        def done_msg(n):
+            return f"Undid the {group.label}" if n == total else f"Undid {n} of {total} steps of the {group.label}"
+
+        self.run_task(lambda: undo.revert(group, progress), done_msg,
+                      lambda result: self.undo.reverted(group, result[0]),
+                      progress=progress if group.needs_progress() else None)
 
     def act_shell(self):
         targets = self.targets()

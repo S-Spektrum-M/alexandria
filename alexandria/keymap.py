@@ -47,6 +47,7 @@ KEYMAP = [
     (["Y", "X"], "unyank", (), "Cancel yank", "Operations"),
     (["d"], "trash", (), "Move to trash", "Operations"),
     (["D"], "delete", (), "Delete permanently", "Operations"),
+    (["u"], "undo", (), "Undo last change", "Operations"),
     (["a"], "create", (), "Create file (end with / for dir)", "Operations"),
     (["r"], "rename", (), "Rename", "Operations"),
     ([";"], "shell", (), "Run shell command", "Operations"),

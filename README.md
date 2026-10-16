@@ -88,6 +88,7 @@ pop up a which-key hint.
 | `Space` `v` `Ctrl-a` `Ctrl-r` `Esc` | toggle select, visual mode, select all, invert, clear |
 | `y` `x` `p` `P` `Y` | yank, cut, paste, paste-overwrite, cancel yank |
 | `d` `D` | trash, delete permanently (confirm) |
+| `u` | undo the last copy, move, trash, rename or create |
 | `a` `r` | create (`name/` makes a dir, nested paths ok), rename |
 | `o`/`Enter` `O` | open, open with… |
 | `V` | open in built-in PDF viewer |
@@ -117,6 +118,16 @@ so their copy speed is zero. Copies go through `copy_file_range`, so btrfs and X
 extents instead of duplicating data, and NFS copies server-side. Preparing large folder transfers can take time.
 A spinner indicates an active file operation; closing is blocked until it finishes
 or cancellation cleanup completes. File operations run one at a time.
+
+`u` undoes the last change, newest first: it puts trashed items back, moves moved items
+back, and trashes copies and created files (so an unwanted undo can be fixed from the trash).
+Pasting over an existing item sends the old one to the trash rather than deleting it, so
+that can be undone too; note this means overwritten items take up space until the trash is emptied.
+Before reversing anything, undo checks the item hasn't changed since and its old
+location is still free, and stops with a reason if not. For a folder this only notices
+changes directly inside it, not deeper down. Permanent deletes (`D`) can't be undone,
+and changes made with `;` or by other programs aren't recorded. History lasts for the
+session and is shared by all tabs.
 
 Mouse works too: click to move the cursor, click in the parent/preview column to jump there,
 double-click to open. The current directory is watched and refreshes automatically.
