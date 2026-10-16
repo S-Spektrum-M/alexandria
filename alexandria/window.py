@@ -1118,6 +1118,7 @@ class Window(Adw.ApplicationWindow):
         try:
             subprocess.Popen(
                 [term], cwd=self.tab.cwd, start_new_session=True,
+                env={**os.environ, "ALEXANDRIA_LAUNCHED": "1"},
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
         except OSError as e:
