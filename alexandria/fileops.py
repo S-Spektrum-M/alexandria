@@ -55,6 +55,9 @@ class TransferProgress:
         if not stat.S_ISREG(info.st_mode):
             raise OSError(f"Cannot copy special file: {src}")
         with open(src, "rb") as source, open(dest, "xb") as target:
+            self._copy_range(source.fileno(), target.fileno())
+            # Finishes whatever copy_file_range left: everything if it is
+            # unsupported here, nothing if it reached the end.
             while True:
                 self.check()
                 chunk = source.read(1024 * 1024)
@@ -64,6 +67,25 @@ class TransferProgress:
                 self.advance(len(chunk))
         shutil.copystat(src, dest, follow_symlinks=False)
         return dest
+
+    def _copy_range(self, src_fd, dest_fd):
+        """Copy in the kernel, which can share extents (btrfs, XFS) or copy
+        server-side (NFS). Chunked so cancellation and progress still work."""
+        while True:
+            self.check()
+            try:
+                n = os.copy_file_range(src_fd, dest_fd, COPY_RANGE_CHUNK)
+            except OSError as e:
+                if e.errno in COPY_RANGE_UNSUPPORTED:
+                    return
+                raise
+            if not n:
+                return
+            self.advance(n)
+
+
+COPY_RANGE_CHUNK = 32 * 1024 * 1024
+COPY_RANGE_UNSUPPORTED = {errno.EXDEV, errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP, errno.EBADF, errno.EPERM}
 
 
 def unique_target(path):

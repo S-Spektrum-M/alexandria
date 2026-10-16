@@ -76,6 +76,42 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(state['finished_items'], 1)
         self.assertEqual(self.target.read_bytes(), self.src.read_bytes())
 
+    def test_copy_uses_copy_file_range(self):
+        original = fileops.os.copy_file_range
+        with patch.object(fileops.os, 'copy_file_range', side_effect=original) as cfr:
+            self.assertEqual(self.transfer(), (1, []))
+        self.assertTrue(cfr.called)
+        self.assertEqual(self.target.read_bytes(), self.src.read_bytes())
+        self.assertEqual(self.progress.snapshot()['copied_bytes'], self.src.stat().st_size)
+
+    def test_copy_falls_back_when_copy_file_range_unsupported(self):
+        error = OSError(errno.EXDEV, 'cross device')
+        with patch.object(fileops.os, 'copy_file_range', side_effect=error):
+            self.assertEqual(self.transfer(), (1, []))
+        self.assertEqual(self.target.read_bytes(), self.src.read_bytes())
+        self.assertEqual(self.progress.snapshot()['copied_bytes'], self.src.stat().st_size)
+
+    def test_copy_falls_back_midway(self):
+        original = fileops.os.copy_file_range
+        calls = []
+        def partial(src, dest, count):
+            calls.append(count)
+            if len(calls) > 1:
+                raise OSError(errno.EINVAL, 'unsupported')
+            return original(src, dest, 1024 * 1024)
+        with patch.object(fileops.os, 'copy_file_range', side_effect=partial):
+            self.assertEqual(self.transfer(), (1, []))
+        self.assertEqual(self.target.read_bytes(), self.src.read_bytes())
+        self.assertEqual(self.progress.snapshot()['copied_bytes'], self.src.stat().st_size)
+
+    def test_copy_file_range_error_aborts_and_keeps_destination(self):
+        with patch.object(fileops.os, 'copy_file_range', side_effect=OSError(errno.ENOSPC, 'full')):
+            done, errors = self.transfer()
+        self.assertEqual(done, 0)
+        self.assertTrue(errors)
+        self.assertEqual(self.target.read_text(), 'old')
+        self.assertEqual(list(self.dest.iterdir()), [self.target])
+
     def test_move_totals(self):
         self.assertEqual(self.transfer(True), (1, []))
         state = self.progress.snapshot()

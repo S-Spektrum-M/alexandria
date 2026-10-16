@@ -113,7 +113,8 @@ Transfers show bytes transferred, average copy speed, and remaining selected ite
 Use **Cancel transfer** to stop: unfinished copies are removed, existing destinations
 are preserved, and completed items stay completed. Committing an item and cleaning
 up a move finish before cancellation takes effect. Same-filesystem moves use renames,
-so their copy speed is zero. Preparing large folder transfers can take time.
+so their copy speed is zero. Copies go through `copy_file_range`, so btrfs and XFS share
+extents instead of duplicating data, and NFS copies server-side. Preparing large folder transfers can take time.
 A spinner indicates an active file operation; closing is blocked until it finishes
 or cancellation cleanup completes. File operations run one at a time.
 
