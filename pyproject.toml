@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "alexandria"
+version = "0.1.0"
+description = "A yazi-style Miller-column file manager for GTK4"
+requires-python = ">=3.10"
+dependencies = ["PyGObject>=3.46", "pycairo>=1.20"]
+optional-dependencies = { highlight = ["pygments"], pdf = ["pypdf"] }
+
+[project.scripts]
+alexandria = "alexandria.app:main"
+
+[tool.setuptools]
+packages = ["alexandria"]
+
+[tool.setuptools.package-data]
+alexandria = ["style.css"]

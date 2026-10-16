@@ -1,0 +1,201 @@
+/* Panes */
+.alex-column,
+.alex-preview {
+  background: var(--view-bg-color);
+}
+.pane-parent,
+.pane-current {
+  border-right: 1px solid var(--border-color);
+}
+.alex-column listview {
+  background: transparent;
+  padding: 4px;
+}
+.alex-column listview > row {
+  padding: 0;
+  border-radius: 6px;
+  min-height: 0;
+}
+
+/* Cursor: strong in the current column, subtle in parent/preview */
+.pane-current listview > row:selected {
+  background: var(--accent-bg-color);
+  color: var(--accent-fg-color);
+}
+.pane-parent listview > row:selected,
+.pane-preview listview > row:selected {
+  background: color-mix(in srgb, var(--accent-bg-color) 28%, transparent);
+  color: inherit;
+}
+
+/* Rows */
+.entry {
+  padding: 3px 8px;
+  border-radius: 6px;
+}
+.entry.dir .name {
+  color: var(--accent-color);
+  font-weight: 600;
+}
+.entry.exec .name {
+  color: var(--success-color);
+}
+.entry.link .name {
+  font-style: italic;
+}
+.entry.broken .name {
+  color: var(--error-color);
+}
+.entry.hidden {
+  opacity: 0.6;
+}
+.entry .size {
+  font-size: 0.85em;
+  font-feature-settings: "tnum";
+  opacity: 0.7;
+}
+.entry.marked {
+  box-shadow: inset 3px 0 var(--warning-color);
+  background: color-mix(in srgb, var(--warning-color) 14%, transparent);
+}
+.entry.marked .name {
+  color: var(--warning-color);
+}
+.entry.cut .name {
+  color: var(--error-color);
+  opacity: 0.65;
+}
+.pane-current row:selected .entry .name {
+  color: inherit;
+}
+
+/* Git status (filled in after the listing) */
+.entry .git {
+  font-family: monospace;
+  font-size: 0.85em;
+  font-weight: bold;
+}
+.entry .git.git-modified { color: var(--warning-color); }
+.entry .git.git-added,
+.entry .git.git-untracked { color: var(--success-color); }
+.entry .git.git-renamed { color: var(--accent-color); }
+.entry .git.git-deleted,
+.entry .git.git-conflict { color: var(--error-color); }
+.entry .git.git-ignored { opacity: 0.6; }
+.entry.git-ignored .name { opacity: 0.55; }
+.pane-current row:selected .entry .git {
+  color: inherit;
+}
+
+/* Preview */
+.alex-text {
+  background: transparent;
+  font-size: 0.9em;
+}
+.alex-image {
+  padding: 12px;
+}
+.alex-pdf-box {
+  padding: 6px 10px;
+}
+.alex-pdf-bar {
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 0.85em;
+}
+.alex-pdf-scroll {
+  padding: 8px 0;
+}
+.alex-pdf-card {
+  padding: 6px;
+}
+.alex-pdf-page {
+  background: #ffffff;
+  border-radius: 4px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25), 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+.alex-pdf-viewer-scroll {
+  background: var(--view-bg-color);
+  padding: 20px;
+}
+.alex-pdf-page-card {
+  padding: 12px;
+}
+.alex-pdf-page-image {
+  background: #ffffff;
+  border-radius: 6px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(0, 0, 0, 0.1);
+}
+
+/* Header */
+.alex-path {
+  font-family: monospace;
+  font-weight: bold;
+}
+.tab {
+  padding: 2px 10px;
+  border-radius: 6px;
+  font-size: 0.9em;
+}
+.tab.active {
+  background: var(--accent-bg-color);
+  color: var(--accent-fg-color);
+}
+
+/* Status bar & command line */
+.alex-status {
+  padding: 4px 8px;
+  border-top: 1px solid var(--border-color);
+  font-family: monospace;
+  font-size: 0.9em;
+}
+.alex-status .mode {
+  background: var(--accent-bg-color);
+  color: var(--accent-fg-color);
+  font-weight: bold;
+  padding: 1px 8px;
+  border-radius: 4px;
+}
+.alex-status .mode.visual {
+  background: var(--warning-bg-color);
+  color: var(--warning-fg-color);
+}
+.alex-status .info {
+  opacity: 0.75;
+}
+.alex-status .msg.error {
+  color: var(--error-color);
+}
+.alex-cmd {
+  padding: 6px 8px;
+  border-top: 1px solid var(--border-color);
+}
+.alex-cmd .cmd-label {
+  font-family: monospace;
+  font-weight: bold;
+  color: var(--accent-color);
+}
+.alex-cmd entry {
+  font-family: monospace;
+}
+
+/* Overlays */
+.whichkey,
+.help-panel {
+  background: var(--popover-bg-color);
+  color: var(--popover-fg-color);
+  border-radius: 12px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3), 0 0 0 1px var(--border-color);
+  margin: 16px;
+}
+.whichkey {
+  padding: 10px 14px;
+}
+.help-panel {
+  padding: 20px 24px;
+}
+.key {
+  font-family: monospace;
+  font-weight: bold;
+  color: var(--accent-color);
+}

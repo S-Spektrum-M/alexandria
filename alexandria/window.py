@@ -1,0 +1,1240 @@
+"""Main window: three Miller columns, a status bar and a command line."""
+
+import os
+import shutil
+import subprocess
+import threading
+
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
+
+from . import fileops
+from .column import FileColumn
+from .git import GitTracker, find_root
+from .keymap import KEYMAP, KeyTrie, pretty_seq
+from .model import (
+    SORT_LABELS,
+    collapse_home,
+    format_mode,
+    format_mtime,
+    human_size,
+    list_dir,
+    sort_entries,
+)
+from .pdf import PdfViewerWindow, is_pdf
+from .preview import Preview
+
+SPECIAL_KEYS = {
+    "Return": "<Enter>", "KP_Enter": "<Enter>", "Escape": "<Esc>",
+    "BackSpace": "<BackSpace>", "Tab": "<Tab>", "ISO_Left_Tab": "<S-Tab>",
+    "Up": "<Up>", "Down": "<Down>", "Left": "<Left>", "Right": "<Right>",
+    "Home": "<Home>", "End": "<End>", "Page_Up": "<Page_Up>", "Page_Down": "<Page_Down>",
+    "Delete": "<Delete>", "F1": "<F1>", "space": "<Space>",
+}
+
+
+def key_name(keyval, state):
+    if state & Gdk.ModifierType.ALT_MASK:
+        return None
+    name = Gdk.keyval_name(keyval)
+    if name is None:
+        return None
+    if state & Gdk.ModifierType.CONTROL_MASK:
+        base = Gdk.keyval_name(Gdk.keyval_to_lower(keyval))
+        return f"<C-{base}>"
+    if name in SPECIAL_KEYS:
+        return SPECIAL_KEYS[name]
+    uc = Gdk.keyval_to_unicode(keyval)
+    if uc and chr(uc).isprintable():
+        return chr(uc)
+    return None
+
+
+def smart_match(query, name):
+    if query != query.lower():
+        return query in name
+    return query in name.lower()
+
+
+class Tab:
+    def __init__(self, cwd, mem=None):
+        self.cwd = cwd
+        self.back = []
+        self.fwd = []
+        self.mem = dict(mem or {})  # dir -> name of the hovered entry
+        self.marks = set()
+        self.filter = ""
+
+
+class Window(Adw.ApplicationWindow):
+    def __init__(self, app, path, cwd_file=None):
+        super().__init__(application=app, title="Alexandria", default_width=1280, default_height=760)
+        self.cwd_file = cwd_file
+
+        self.show_hidden = False
+        self.sort_by = "natural"
+        self.sort_reverse = False
+        self.dirs_first = True
+
+        self.tabs = [Tab(path)]
+        self.tab_index = 0
+        self.yanked = []
+        self.yank_cut = False
+
+        self.entries = []
+        self.cursor = 0
+        self.listed_dir = None
+        self.list_gen = 0
+        self.shown_gen = 0
+        self.visual_anchor = None
+        self.visual_base = set()
+        self.find_query = ""
+        self.find_dir = 1
+
+        self.trie = KeyTrie(KEYMAP)
+        self.keybuf = []
+        self.prompt_state = None
+        self.confirm_cb = None
+
+        self.monitor = None
+        self.reload_source = 0
+        self.msg_source = 0
+
+        self.git = GitTracker(self._on_git_update)
+        self.git_root = None  # work tree of the cwd, for the status bar
+
+        self._build_ui()
+
+        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self._on_key)
+        self.add_controller(keys)
+        self.connect("close-request", self._on_close)
+
+        self.load_tab()
+
+    # ------------------------------------------------------------------ UI
+
+    def _build_ui(self):
+        header = Adw.HeaderBar()
+        self.path_label = Gtk.Label(ellipsize=Pango.EllipsizeMode.START)
+        self.path_label.add_css_class("alex-path")
+        header.set_title_widget(self.path_label)
+        self.tabs_box = Gtk.Box(spacing=4)
+        header.pack_start(self.tabs_box)
+        help_btn = Gtk.Button(icon_name="input-keyboard-symbolic", tooltip_text="Keybindings (~)", focusable=False)
+        help_btn.connect("clicked", lambda *_: self.act_help())
+        header.pack_end(help_btn)
+        hidden_btn = Gtk.ToggleButton(icon_name="view-reveal-symbolic", tooltip_text="Show hidden files (.)", focusable=False)
+        hidden_btn.connect("toggled", lambda b: self._set_hidden(b.get_active()))
+        self.hidden_btn = hidden_btn
+        header.pack_end(hidden_btn)
+
+        self.parent_col = FileColumn()
+        self.parent_col.add_css_class("pane-parent")
+        self.parent_col.connect("cursor-changed", self._on_parent_clicked)
+
+        self.cur_col = FileColumn(show_size=True)
+        self.cur_col.add_css_class("pane-current")
+        self.cur_col.connect("cursor-changed", self._on_current_clicked)
+        self.cur_col.connect("activated", self._on_current_activated)
+
+        self.preview = Preview()
+        self.preview.add_css_class("pane-preview")
+        self.preview.dir_column.connect("cursor-changed", self._on_preview_clicked)
+        self.preview.on_open_pdf = self.open_pdf_viewer
+        self.preview.on_dir_shown = self._git_preview_shown
+
+        grid = Gtk.Grid(column_homogeneous=True, vexpand=True, hexpand=True)
+        grid.attach(self.parent_col, 0, 0, 1, 1)
+        grid.attach(self.cur_col, 1, 0, 4, 1)
+        grid.attach(self.preview, 5, 0, 3, 1)
+
+        overlay = Gtk.Overlay(child=grid, vexpand=True)
+        self.help_panel = self._build_help()
+        overlay.add_overlay(self.help_panel)
+        self.whichkey = Gtk.Grid(
+            column_spacing=12, row_spacing=2, visible=False,
+            halign=Gtk.Align.END, valign=Gtk.Align.END,
+        )
+        self.whichkey.add_css_class("whichkey")
+        overlay.add_overlay(self.whichkey)
+
+        status = Gtk.Box(spacing=10)
+        status.add_css_class("alex-status")
+        self.mode_label = Gtk.Label(label="NORMAL")
+        self.mode_label.add_css_class("mode")
+        self.info_label = Gtk.Label(xalign=0)
+        self.info_label.add_css_class("info")
+        self.msg_label = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
+        self.msg_label.add_css_class("msg")
+        self.right_label = Gtk.Label(xalign=1)
+        self.right_label.add_css_class("info")
+        for w in (self.mode_label, self.info_label, self.msg_label, self.right_label):
+            status.append(w)
+
+        self.cmd_box = Gtk.Box(spacing=8, visible=False)
+        self.cmd_box.add_css_class("alex-cmd")
+        self.cmd_label = Gtk.Label()
+        self.cmd_label.add_css_class("cmd-label")
+        self.cmd_entry = Gtk.Entry(hexpand=True)
+        self.cmd_entry.connect("activate", self._on_prompt_submit)
+        self.cmd_entry.connect("changed", self._on_prompt_changed)
+        self.cmd_box.append(self.cmd_label)
+        self.cmd_box.append(self.cmd_entry)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        root.append(header)
+        root.append(overlay)
+        root.append(self.cmd_box)
+        root.append(status)
+        self.set_content(root)
+
+    def _build_help(self):
+        groups = {}
+        for seqs, action, _args, desc, group in KEYMAP:
+            if desc is None:
+                continue
+            label = "1 … 9" if action == "tab_switch" else "  ".join(pretty_seq(s) for s in seqs)
+            groups.setdefault(group, []).append((label, desc))
+
+        flow = Gtk.FlowBox(
+            selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=3,
+            min_children_per_line=1, column_spacing=32, row_spacing=16, homogeneous=False,
+        )
+        for group, rows in groups.items():
+            g = Gtk.Grid(column_spacing=16, row_spacing=3, valign=Gtk.Align.START)
+            title = Gtk.Label(label=group, xalign=0)
+            title.add_css_class("heading")
+            g.attach(title, 0, 0, 2, 1)
+            for i, (keys, desc) in enumerate(rows, start=1):
+                k = Gtk.Label(label=keys, xalign=0)
+                k.add_css_class("key")
+                d = Gtk.Label(label=desc, xalign=0)
+                g.attach(k, 0, i, 1, 1)
+                g.attach(d, 1, i, 1, 1)
+            child = Gtk.FlowBoxChild(child=g, focusable=False)
+            flow.append(child)
+
+        heading = Gtk.Label(label="Keybindings", xalign=0)
+        heading.add_css_class("title-2")
+        hint = Gtk.Label(label="Esc / q / ~ to close", xalign=0)
+        hint.add_css_class("dim-label")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        box.append(heading)
+        box.append(flow)
+        box.append(hint)
+
+        self.help_scroll = Gtk.ScrolledWindow(
+            child=box, hscrollbar_policy=Gtk.PolicyType.NEVER,
+            propagate_natural_height=True, propagate_natural_width=True,
+        )
+        panel = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, visible=False)
+        panel.add_css_class("help-panel")
+        panel.append(self.help_scroll)
+        return panel
+
+    # --------------------------------------------------------------- state
+
+    @property
+    def tab(self):
+        return self.tabs[self.tab_index]
+
+    def hovered(self):
+        if 0 <= self.cursor < len(self.entries):
+            return self.entries[self.cursor]
+        return None
+
+    def targets(self):
+        if self.tab.marks:
+            return sorted(self.tab.marks)
+        h = self.hovered()
+        return [h.path] if h else []
+
+    def _scan(self, path):
+        entries, err = list_dir(path, self.show_hidden)
+        sort_entries(entries, self.sort_by, self.sort_reverse, self.dirs_first)
+        return entries, err
+
+    def _flag(self, entries):
+        marks = self.tab.marks
+        cut = set(self.yanked) if self.yank_cut else ()
+        for e in entries:
+            if e.path in marks:
+                e.marked = True
+            if e.path in cut:
+                e.cut = True
+        return entries
+
+    def _list(self, path):
+        entries, err = self._scan(path)
+        return self._flag(entries), err
+
+    def _preview_dir_loader(self, path):
+        entries, err = self._list(path)
+        remembered = self.tab.mem.get(path)
+        cursor = 0
+        if remembered:
+            for i, e in enumerate(entries):
+                if e.name == remembered:
+                    cursor = i
+                    break
+        return entries, err, cursor
+
+    def load_tab(self):
+        self.listed_dir = None
+        self.visual_anchor = None
+        self.reload()
+        self._watch()
+        self._update_tabs()
+
+    def reload(self, focus=None):
+        """List the cwd and its parent in a worker thread, then apply on the main loop.
+
+        Each call bumps list_gen so results from superseded listings are dropped.
+        """
+        cwd = self.tab.cwd
+        parent = os.path.dirname(cwd)
+        self.list_gen += 1
+        gen = self.list_gen
+
+        if self.listed_dir != cwd:
+            # The old directory's entries must not stay actionable (trash, open,
+            # rename...) while the new one loads.
+            self.entries = []
+            self.listed_dir = None
+            self.path_label.set_text(collapse_home(cwd))
+            GLib.timeout_add(150, self._show_loading, gen)
+
+        def work():
+            cur = self._scan(cwd)
+            par = self._scan(parent) if parent != cwd else None
+            GLib.idle_add(self._apply_listing, gen, cwd, cur, par, focus)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_loading(self, gen):
+        # Only for slow listings, so fast ones don't flicker.
+        if gen == self.list_gen and gen != self.shown_gen:
+            self.cur_col.clear("loading…")
+            self.preview.show_entry(None, self._preview_dir_loader)
+        return False
+
+    def _apply_listing(self, gen, cwd, cur, par, focus):
+        if gen != self.list_gen:
+            return False
+        self.shown_gen = gen
+        tab = self.tab
+        # Read at apply time so cursor moves made during the listing are kept.
+        prev = self.hovered()
+        same_dir = self.listed_dir == cwd
+
+        entries, err = cur
+        self._flag(entries)
+        if tab.filter:
+            entries = [e for e in entries if smart_match(tab.filter, e.name)]
+        self.entries = entries
+
+        if focus is None:
+            focus = prev.name if (same_dir and prev) else tab.mem.get(cwd)
+        index = next((i for i, e in enumerate(entries) if e.name == focus), None)
+        if index is None:
+            index = min(self.cursor, len(entries) - 1) if same_dir else 0
+        self.cursor = max(0, index)
+        self.listed_dir = cwd
+
+        placeholder = err or ("no matches" if tab.filter else "empty")
+        self.cur_col.set_entries(entries, self.cursor if entries else -1, placeholder)
+
+        if par is None:
+            self.parent_col.clear()
+        else:
+            p_entries, p_err = par
+            self._flag(p_entries)
+            name = os.path.basename(cwd)
+            index = next((i for i, e in enumerate(p_entries) if e.name == name), -1)
+            self.parent_col.set_entries(p_entries, index, p_err)
+
+        self._cursor_moved(scroll=False)
+        self.path_label.set_text(collapse_home(cwd))
+        self._update_tabs()
+        self._git_pass(cwd, parent=par is not None)
+        return False
+
+    def _cursor_moved(self, scroll=True):
+        if scroll:
+            self.cur_col.set_cursor(self.cursor)
+        h = self.hovered()
+        if h:
+            self.tab.mem[self.tab.cwd] = h.name
+        if self.visual_anchor is not None:
+            self._apply_visual()
+        self.preview.show_entry(h, self._preview_dir_loader)
+        self._update_status()
+
+    def _sync_flags(self):
+        marks = self.tab.marks
+        cut = set(self.yanked) if self.yank_cut else set()
+        for col in (self.parent_col, self.cur_col, self.preview.dir_column):
+            store = col.store
+            for i in range(store.get_n_items()):
+                e = store.get_item(i)
+                m = e.path in marks
+                if e.marked != m:
+                    e.marked = m
+                c = e.path in cut
+                if e.cut != c:
+                    e.cut = c
+
+    def cd(self, path, focus=None, push=True):
+        path = os.path.abspath(os.path.expanduser(path))
+        if not os.path.isdir(path):
+            self.message(f"Not a directory: {collapse_home(path)}", error=True)
+            return
+        tab = self.tab
+        if path == tab.cwd:
+            if focus:
+                self.reload(focus=focus)
+            return
+        h = self.hovered()
+        if h:
+            tab.mem[tab.cwd] = h.name
+        if push:
+            tab.back.append(tab.cwd)
+            tab.fwd.clear()
+        tab.cwd = path
+        tab.filter = ""
+        self.visual_anchor = None
+        if focus:
+            tab.mem[path] = focus
+        self.reload()
+        self._watch()
+        self._zoxide_add(path)
+
+    # ------------------------------------------------------------------ git
+
+    def _git_pass(self, cwd, parent):
+        """Second pass after a listing is on screen: paint cached git status
+        right away, then rerun `git status` in the background for fresh data."""
+        if not self.git.enabled:
+            return
+        self.git_root = find_root(cwd)
+        roots = {self.git_root}
+        if parent:
+            roots.add(find_root(os.path.dirname(cwd)))
+        self._git_apply_all()
+        for root in roots - {None}:
+            self.git.refresh(root)
+
+    def _git_preview_shown(self):
+        if not self.git.enabled:
+            return
+        root = self._git_apply(self.preview.dir_column)
+        if root and not self.git.known(root):
+            self.git.refresh(root)
+
+    def _on_git_update(self, _root):
+        self._git_apply_all()
+        self._update_status()
+
+    def _git_apply_all(self):
+        cols = [self.parent_col, self.cur_col]
+        if self.preview.visible_dir_column():
+            cols.append(self.preview.dir_column)
+        for col in cols:
+            self._git_apply(col)
+
+    def _git_apply(self, col):
+        """Set Entry.git for every row of col. Returns the column's repo root."""
+        store = col.store
+        n = store.get_n_items()
+        if n == 0:
+            return None
+        root = find_root(os.path.dirname(store.get_item(0).path))
+        status = self.git.get(root)
+        for i in range(n):
+            e = store.get_item(i)
+            code = status.lookup(e.path, e.is_dir) if status else ""
+            if e.git != code:
+                e.git = code
+        return root
+
+    # ------------------------------------------------------------- watching
+
+    def _watch(self):
+        if self.monitor:
+            self.monitor.cancel()
+            self.monitor = None
+        try:
+            self.monitor = Gio.File.new_for_path(self.tab.cwd).monitor_directory(
+                Gio.FileMonitorFlags.WATCH_MOVES, None
+            )
+            self.monitor.connect("changed", self._schedule_reload)
+        except GLib.Error:
+            pass
+
+    def _schedule_reload(self, *_):
+        if not self.reload_source:
+            self.reload_source = GLib.timeout_add(150, self._do_reload)
+
+    def _do_reload(self):
+        self.reload_source = 0
+        self.reload()
+        return False
+
+    def _zoxide_add(self, path):
+        if shutil.which("zoxide"):
+            try:
+                subprocess.Popen(
+                    ["zoxide", "add", "--", path],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                )
+            except OSError:
+                pass
+
+    # --------------------------------------------------------------- status
+
+    def message(self, text, error=False, timeout=4):
+        self.msg_label.set_text(text)
+        if error:
+            self.msg_label.add_css_class("error")
+        else:
+            self.msg_label.remove_css_class("error")
+        if self.msg_source:
+            GLib.source_remove(self.msg_source)
+            self.msg_source = 0
+        if timeout:
+            self.msg_source = GLib.timeout_add_seconds(timeout, self._clear_message)
+
+    def _clear_message(self):
+        self.msg_source = 0
+        self.msg_label.set_text("")
+        return False
+
+    def _update_status(self):
+        visual = self.visual_anchor is not None
+        self.mode_label.set_text("VISUAL" if visual else "NORMAL")
+        if visual:
+            self.mode_label.add_css_class("visual")
+        else:
+            self.mode_label.remove_css_class("visual")
+
+        h = self.hovered()
+        if h:
+            parts = [format_mode(h.mode), "" if h.is_dir else human_size(h.size), format_mtime(h.mtime)]
+            if h.is_link:
+                parts.append(f"→ {h.link_target}")
+            self.info_label.set_text("  ".join(p for p in parts if p))
+        else:
+            self.info_label.set_text("")
+
+        right = []
+        tab = self.tab
+        if tab.marks:
+            right.append(f"{len(tab.marks)} selected")
+        if self.yanked:
+            right.append(f"{len(self.yanked)} {'cut' if self.yank_cut else 'yanked'}")
+        if tab.filter:
+            right.append(f"filter: {tab.filter}")
+        if self.show_hidden:
+            right.append("hidden")
+        status = self.git.get(self.git_root) if self.listed_dir else None
+        if status and status.branch:
+            right.append(f"⎇ {status.branch}")
+        arrow = "↓" if self.sort_reverse else "↑"
+        right.append(f"{SORT_LABELS[self.sort_by]} {arrow}")
+        right.append(f"{self.cursor + 1 if self.entries else 0}/{len(self.entries)}")
+        self.right_label.set_text("   ".join(right))
+
+    def _update_tabs(self):
+        child = self.tabs_box.get_first_child()
+        while child:
+            nxt = child.get_next_sibling()
+            self.tabs_box.remove(child)
+            child = nxt
+        if len(self.tabs) < 2:
+            return
+        for i, t in enumerate(self.tabs):
+            name = os.path.basename(t.cwd) or "/"
+            lbl = Gtk.Label(label=f"{i + 1} {name}")
+            lbl.add_css_class("tab")
+            if i == self.tab_index:
+                lbl.add_css_class("active")
+            click = Gtk.GestureClick()
+            click.connect("released", lambda *_a, i=i: self.act_tab_switch(i))
+            lbl.add_controller(click)
+            self.tabs_box.append(lbl)
+
+    # ---------------------------------------------------------------- mouse
+
+    def _on_current_clicked(self, _col, pos):
+        self.cursor = pos
+        self._cursor_moved(scroll=False)
+
+    def _on_current_activated(self, _col, pos):
+        self.cursor = pos
+        self._cursor_moved(scroll=False)
+        self.act_open()
+
+    def _on_parent_clicked(self, col, pos):
+        e = col.store.get_item(pos)
+        if e.is_dir:
+            self.cd(e.path)
+        else:
+            self.cd(os.path.dirname(e.path), focus=e.name)
+
+    def _on_preview_clicked(self, col, pos):
+        h = self.hovered()
+        e = col.store.get_item(pos)
+        if h and h.is_dir:
+            self.cd(h.path, focus=e.name)
+
+    # ------------------------------------------------------------- keyboard
+
+    def _on_key(self, _ctrl, keyval, _keycode, state):
+        key = key_name(keyval, state)
+
+        if self.prompt_state:
+            if key == "<Esc>":
+                self._close_prompt(cancel=True)
+                return True
+            if key == "<Tab>" and self.prompt_state.get("complete"):
+                self._complete_path()
+                return True
+            return False
+
+        if key is None:
+            return False
+
+        if self.confirm_cb:
+            cb, self.confirm_cb = self.confirm_cb, None
+            self.cmd_box.set_visible(False)
+            self.cmd_entry.set_visible(True)
+            if key in ("y", "Y"):
+                cb()
+            else:
+                self.message("Cancelled")
+            return True
+
+        if self.help_panel.get_visible():
+            if key in ("<Esc>", "q", "~", "<F1>"):
+                self.help_panel.set_visible(False)
+            elif key in ("j", "<Down>", "k", "<Up>"):
+                adj = self.help_scroll.get_vadjustment()
+                adj.set_value(adj.get_value() + (40 if key in ("j", "<Down>") else -40))
+            return True
+
+        if key == "<Esc>" and self.keybuf:
+            self._reset_keybuf()
+            return True
+
+        self.keybuf.append(key)
+        kind, result = self.trie.lookup(self.keybuf)
+        if kind == "prefix":
+            self._show_whichkey(result)
+            return True
+        self._reset_keybuf()
+        if kind == "match":
+            action, args = result
+            getattr(self, "act_" + action)(*args)
+        return True
+
+    def _reset_keybuf(self):
+        self.keybuf = []
+        self.whichkey.set_visible(False)
+
+    def _show_whichkey(self, hints):
+        child = self.whichkey.get_first_child()
+        while child:
+            nxt = child.get_next_sibling()
+            self.whichkey.remove(child)
+            child = nxt
+        prefix = "".join(self.keybuf)
+        for i, (rest, desc) in enumerate(hints):
+            k = Gtk.Label(label=prefix + pretty_seq("".join(rest)), xalign=0)
+            k.add_css_class("key")
+            d = Gtk.Label(label=desc, xalign=0)
+            self.whichkey.attach(k, (i % 2) * 2, i // 2, 1, 1)
+            self.whichkey.attach(d, (i % 2) * 2 + 1, i // 2, 1, 1)
+        self.whichkey.set_visible(True)
+
+    # --------------------------------------------------------------- prompt
+
+    def prompt(self, label, text="", on_submit=None, on_change=None, on_cancel=None,
+               select=None, complete=False):
+        self.prompt_state = None  # suppress on_change while seeding text
+        self.cmd_label.set_text(label)
+        self.cmd_entry.set_text(text)
+        self.cmd_box.set_visible(True)
+        self.cmd_entry.grab_focus()
+        if select is not None:
+            self.cmd_entry.select_region(*select)
+        else:
+            self.cmd_entry.set_position(-1)
+        self.prompt_state = dict(
+            on_submit=on_submit, on_change=on_change, on_cancel=on_cancel, complete=complete
+        )
+
+    def _close_prompt(self, cancel=False):
+        state = self.prompt_state
+        self.prompt_state = None
+        self.cmd_box.set_visible(False)
+        self.set_focus(None)
+        if cancel and state and state["on_cancel"]:
+            state["on_cancel"]()
+
+    def _on_prompt_submit(self, entry):
+        state = self.prompt_state
+        text = entry.get_text()
+        self._close_prompt()
+        if state and state["on_submit"]:
+            state["on_submit"](text)
+
+    def _on_prompt_changed(self, entry):
+        if self.prompt_state and self.prompt_state["on_change"]:
+            self.prompt_state["on_change"](entry.get_text())
+
+    def confirm(self, label, on_yes):
+        self.cmd_label.set_text(label + "  (y/N)")
+        self.cmd_entry.set_visible(False)
+        self.cmd_box.set_visible(True)
+        self.confirm_cb = on_yes
+
+    def _complete_path(self):
+        text = self.cmd_entry.get_text()
+        expanded = os.path.expanduser(text)
+        if not os.path.isabs(expanded):
+            expanded = os.path.join(self.tab.cwd, expanded)
+        directory, prefix = os.path.split(expanded)
+        try:
+            names = sorted(
+                n for n in os.listdir(directory)
+                if n.startswith(prefix) and os.path.isdir(os.path.join(directory, n))
+                and (self.show_hidden or prefix.startswith(".") or not n.startswith("."))
+            )
+        except OSError:
+            return
+        if not names:
+            return
+        common = os.path.commonprefix(names)
+        completion = common[len(prefix):]
+        if len(names) == 1:
+            completion += "/"
+        elif len(names) > 1 and not completion:
+            self.message("  ".join(names[:30]), timeout=6)
+        self.cmd_entry.set_text(text + completion)
+        self.cmd_entry.set_position(-1)
+
+    # ------------------------------------------------------- running tasks
+
+    def run_task(self, fn, done_msg, then=None):
+        def worker():
+            result = fn()
+            GLib.idle_add(finish, result)
+
+        def finish(result):
+            done, errors = result
+            if errors:
+                extra = f" (+{len(errors) - 1} more)" if len(errors) > 1 else ""
+                self.message(f"{errors[0]}{extra}", error=True, timeout=8)
+            else:
+                self.message(done_msg(done))
+            if then:
+                then()
+            self.reload()
+            return False
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    # ============================================================= actions
+
+    def act_move(self, n):
+        if not self.entries:
+            return
+        self.cursor = max(0, min(len(self.entries) - 1, self.cursor + n))
+        self._cursor_moved()
+
+    def act_half_page(self, d):
+        self.act_move(d * max(1, self.cur_col.visible_rows() // 2))
+
+    def act_page(self, d):
+        self.act_move(d * self.cur_col.visible_rows())
+
+    def act_top(self):
+        self.act_move(-len(self.entries))
+
+    def act_bottom(self):
+        self.act_move(len(self.entries))
+
+    def act_leave(self):
+        cwd = self.tab.cwd
+        parent = os.path.dirname(cwd)
+        if parent != cwd:
+            self.cd(parent, focus=os.path.basename(cwd))
+
+    def act_enter(self):
+        h = self.hovered()
+        if not h:
+            return
+        if h.is_dir:
+            self.cd(h.path)
+        else:
+            self.act_open()
+
+    def act_open(self):
+        h = self.hovered()
+        if not h:
+            return
+        if h.is_dir and not self.tab.marks:
+            self.cd(h.path)
+            return
+        files = [p for p in self.targets() if not os.path.isdir(p)] or [h.path]
+        for p in files:
+            self._launch(p, ask=False)
+
+    def act_open_with(self):
+        h = self.hovered()
+        if h:
+            self._launch(h.path, ask=True)
+
+    def _launch(self, path, ask):
+        launcher = Gtk.FileLauncher.new(Gio.File.new_for_path(path))
+        launcher.set_always_ask(ask)
+
+        def done(l, res):
+            try:
+                l.launch_finish(res)
+            except GLib.Error as e:
+                if not e.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+                    self.message(e.message, error=True)
+
+        launcher.launch(self, None, done)
+        self.message(f"Opening {os.path.basename(path)}")
+
+    def act_view_pdf(self):
+        h = self.hovered()
+        if not h:
+            return
+        if not is_pdf(h.path):
+            self.message(f"Not a PDF: {h.name}", error=True)
+            return
+        page = (
+            self.preview.current_pdf_page
+            if (
+                self.preview.get_visible_child_name() == "pdf"
+                and self.preview.current_pdf_entry
+                and self.preview.current_pdf_entry.path == h.path
+            )
+            else 0
+        )
+        self.open_pdf_viewer(h.path, page)
+
+    def open_pdf_viewer(self, path, page_idx=0):
+        try:
+            viewer = PdfViewerWindow(self, path, initial_page=page_idx)
+            viewer.present()
+        except Exception as e:
+            self.message(f"Error opening PDF: {e}", error=True)
+
+    def act_history(self, d):
+        tab = self.tab
+        if d < 0:
+            if not tab.back:
+                return
+            tab.fwd.append(tab.cwd)
+            path = tab.back.pop()
+        else:
+            if not tab.fwd:
+                return
+            tab.back.append(tab.cwd)
+            path = tab.fwd.pop()
+        self.cd(path, push=False)
+
+    def act_preview_scroll(self, n):
+        self.preview.scroll(n)
+
+    # goto
+
+    def act_goto(self, path):
+        self.cd(path)
+
+    def act_cd_prompt(self):
+        start = collapse_home(self.tab.cwd).rstrip("/") + "/"
+
+        def submit(text):
+            if not text.strip():
+                return
+            p = os.path.expanduser(text.strip())
+            if not os.path.isabs(p):
+                p = os.path.join(self.tab.cwd, p)
+            p = os.path.normpath(p)
+            if os.path.isfile(p):
+                self.cd(os.path.dirname(p), focus=os.path.basename(p))
+            else:
+                self.cd(p)
+
+        self.prompt("cd", start, on_submit=submit, complete=True)
+
+    def act_zoxide(self):
+        if not shutil.which("zoxide"):
+            self.message("zoxide is not installed", error=True)
+            return
+
+        def submit(text):
+            words = text.split()
+            if not words:
+                return
+            try:
+                out = subprocess.run(
+                    ["zoxide", "query", "--exclude", self.tab.cwd, "--", *words],
+                    capture_output=True, text=True, timeout=3,
+                )
+            except (OSError, subprocess.TimeoutExpired) as e:
+                self.message(str(e), error=True)
+                return
+            path = out.stdout.strip()
+            if out.returncode == 0 and path:
+                self.cd(path)
+            else:
+                self.message(f"zoxide: no match for “{text}”", error=True)
+
+        self.prompt("zoxide", on_submit=submit)
+
+    # selection
+
+    def act_toggle_mark(self):
+        h = self.hovered()
+        if not h:
+            return
+        marks = self.tab.marks
+        if h.path in marks:
+            marks.discard(h.path)
+        else:
+            marks.add(h.path)
+        h.marked = h.path in marks
+        self.act_move(1)
+        self._update_status()
+
+    def act_visual(self):
+        if self.visual_anchor is None:
+            if not self.entries:
+                return
+            self.visual_anchor = self.cursor
+            self.visual_base = set(self.tab.marks)
+            self._apply_visual()
+        else:
+            self.visual_anchor = None
+        self._update_status()
+
+    def _apply_visual(self):
+        lo, hi = sorted((self.visual_anchor, self.cursor))
+        hi = min(hi, len(self.entries) - 1)
+        self.tab.marks = self.visual_base | {self.entries[i].path for i in range(lo, hi + 1)}
+        self._sync_flags()
+
+    def act_mark_all(self):
+        self.tab.marks |= {e.path for e in self.entries}
+        self._sync_flags()
+        self._update_status()
+
+    def act_invert_marks(self):
+        self.tab.marks ^= {e.path for e in self.entries}
+        self._sync_flags()
+        self._update_status()
+
+    def act_escape(self):
+        tab = self.tab
+        if self.visual_anchor is not None:
+            self.visual_anchor = None
+        elif tab.marks:
+            tab.marks.clear()
+            self._sync_flags()
+        elif tab.filter:
+            tab.filter = ""
+            self.reload()
+        elif self.find_query:
+            self.find_query = ""
+        self.whichkey.set_visible(False)
+        self._update_status()
+
+    # operations
+
+    def act_yank(self, cut):
+        targets = self.targets()
+        if not targets:
+            return
+        self.yanked = targets
+        self.yank_cut = cut
+        self.visual_anchor = None
+        self.tab.marks.clear()
+        self._sync_flags()
+        self.message(f"{'Cut' if cut else 'Yanked'} {len(targets)} item{'s' * (len(targets) != 1)}")
+        self._update_status()
+
+    def act_unyank(self):
+        self.yanked = []
+        self.yank_cut = False
+        self._sync_flags()
+        self.message("Yank cleared")
+        self._update_status()
+
+    def act_paste(self, overwrite):
+        if not self.yanked:
+            self.message("Nothing yanked")
+            return
+        sources, cut, dest = list(self.yanked), self.yank_cut, self.tab.cwd
+
+        def then():
+            if cut:
+                self.yanked = []
+                self.yank_cut = False
+
+        verb = "Moved" if cut else "Copied"
+        self.message(f"{'Moving' if cut else 'Copying'} {len(sources)} item(s)…", timeout=0)
+        self.run_task(
+            lambda: fileops.paste(sources, dest, cut, overwrite),
+            lambda n: f"{verb} {n} item{'s' * (n != 1)}",
+            then,
+        )
+
+    def act_trash(self):
+        targets = self.targets()
+        if not targets:
+            return
+        self.visual_anchor = None
+        self.tab.marks.clear()
+        self.run_task(lambda: fileops.trash(targets), lambda n: f"Trashed {n} item{'s' * (n != 1)}")
+
+    def act_delete(self):
+        targets = self.targets()
+        if not targets:
+            return
+        what = os.path.basename(targets[0]) if len(targets) == 1 else f"{len(targets)} items"
+
+        def yes():
+            self.visual_anchor = None
+            self.tab.marks.clear()
+            self.run_task(lambda: fileops.delete(targets), lambda n: f"Deleted {n} item{'s' * (n != 1)}")
+
+        self.confirm(f"Permanently delete {what}?", yes)
+
+    def act_create(self):
+        def submit(name):
+            name = name.strip()
+            if not name:
+                return
+            try:
+                focus = fileops.create(self.tab.cwd, name)
+            except OSError as e:
+                self.message(str(e.strerror or e), error=True)
+                return
+            self.reload(focus=focus)
+            self.message(f"Created {name}")
+
+        self.prompt("Create", on_submit=submit)
+
+    def act_rename(self):
+        h = self.hovered()
+        if not h:
+            return
+        stem, _ = os.path.splitext(h.name)
+        end = len(stem) if stem and not h.is_dir else len(h.name)
+
+        def submit(new):
+            new = new.strip()
+            if not new or new == h.name:
+                return
+            try:
+                focus = fileops.rename(h.path, new)
+            except OSError as e:
+                self.message(str(e.strerror or e), error=True)
+                return
+            self.reload(focus=focus)
+
+        self.prompt("Rename", h.name, on_submit=submit, select=(0, end))
+
+    def act_shell(self):
+        targets = self.targets()
+        cwd = self.tab.cwd
+
+        def submit(cmd):
+            if not cmd.strip():
+                return
+
+            def worker():
+                try:
+                    p = subprocess.run(
+                        ["sh", "-c", cmd, "sh", *targets], cwd=cwd,
+                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT, text=True, start_new_session=True,
+                    )
+                    out = (p.stdout or "").strip().splitlines()
+                    last = out[-1] if out else ""
+                    msg = (f"exit {p.returncode}: " if p.returncode else "") + (last or "done")
+                    GLib.idle_add(self.message, msg, p.returncode != 0, 8)
+                except OSError as e:
+                    GLib.idle_add(self.message, str(e), True)
+
+            threading.Thread(target=worker, daemon=True).start()
+            self.message(f"$ {cmd}", timeout=0)
+
+        self.prompt("Shell  ($@ = selection)", on_submit=submit)
+
+    def act_terminal(self):
+        term = os.environ.get("ALEXANDRIA_TERMINAL", "alacritty")
+        try:
+            subprocess.Popen(
+                [term], cwd=self.tab.cwd, start_new_session=True,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except OSError as e:
+            self.message(f"{term}: {e.strerror or e}", error=True)
+            return
+        self.message(f"Opened {term} in {collapse_home(self.tab.cwd)}")
+
+    def act_copy_path(self, kind):
+        targets = self.targets()
+        if not targets:
+            return
+        if kind == "dir":
+            items = [self.tab.cwd]
+        elif kind == "name":
+            items = [os.path.basename(p) for p in targets]
+        elif kind == "stem":
+            items = [os.path.splitext(os.path.basename(p))[0] for p in targets]
+        else:
+            items = targets
+        text = "\n".join(items)
+        value = GObject.Value(GObject.TYPE_STRING, text)
+        self.get_clipboard().set_content(Gdk.ContentProvider.new_for_value(value))
+        self.message(f"Copied: {text if len(items) == 1 else f'{len(items)} paths'}")
+
+    # find & filter
+
+    def _find(self, query, direction, start):
+        n = len(self.entries)
+        if not query or not n:
+            return None
+        for step in range(n):
+            i = (start + direction * step) % n
+            if smart_match(query, self.entries[i].name):
+                return i
+        return None
+
+    def act_find(self, direction):
+        origin = self.cursor
+        self.find_dir = direction
+
+        def change(q):
+            i = self._find(q, direction, origin)
+            if i is not None:
+                self.cursor = i
+                self._cursor_moved()
+
+        def submit(q):
+            self.find_query = q
+
+        def cancel():
+            self.cursor = origin
+            self._cursor_moved()
+
+        self.prompt("Find" if direction > 0 else "Find ↑", on_submit=submit, on_change=change, on_cancel=cancel)
+
+    def act_find_next(self, d):
+        if not self.find_query:
+            return
+        direction = self.find_dir * d
+        i = self._find(self.find_query, direction, self.cursor + direction)
+        if i is None:
+            self.message(f"No match for “{self.find_query}”", error=True)
+            return
+        self.cursor = i
+        self._cursor_moved()
+
+    def act_filter(self):
+        tab = self.tab
+        original = tab.filter
+
+        def change(q):
+            tab.filter = q
+            self.reload()
+
+        def cancel():
+            tab.filter = original
+            self.reload()
+
+        self.prompt("Filter", tab.filter, on_change=change, on_cancel=cancel)
+
+    # sort & view
+
+    def act_sort(self, by, reverse):
+        self.sort_by = by
+        self.sort_reverse = reverse
+        self.reload()
+        self.message(f"Sort: {SORT_LABELS[by]}{' (reverse)' if reverse else ''}")
+
+    def act_toggle_dirs_first(self):
+        self.dirs_first = not self.dirs_first
+        self.reload()
+        self.message(f"Directories first: {'on' if self.dirs_first else 'off'}")
+
+    def act_toggle_hidden(self):
+        self.hidden_btn.set_active(not self.show_hidden)
+
+    def _set_hidden(self, on):
+        if on == self.show_hidden:
+            return
+        self.show_hidden = on
+        self.reload()
+        self.message("Showing hidden files" if on else "Hiding hidden files")
+
+    def act_refresh(self):
+        self.reload()
+        self.message("Refreshed")
+
+    # tabs
+
+    def _save_cursor(self):
+        h = self.hovered()
+        if h:
+            self.tab.mem[self.tab.cwd] = h.name
+
+    def act_tab_new(self):
+        self._save_cursor()
+        self.tabs.insert(self.tab_index + 1, Tab(self.tab.cwd, self.tab.mem))
+        self.tab_index += 1
+        self.load_tab()
+
+    def act_tab_close(self):
+        if len(self.tabs) == 1:
+            self.act_quit()
+            return
+        del self.tabs[self.tab_index]
+        self.tab_index = min(self.tab_index, len(self.tabs) - 1)
+        self.load_tab()
+
+    def act_tab_switch(self, i):
+        if i >= len(self.tabs) or i == self.tab_index:
+            return
+        self._save_cursor()
+        self.tab_index = i
+        self.load_tab()
+
+    def act_tab_cycle(self, d):
+        if len(self.tabs) > 1:
+            self.act_tab_switch((self.tab_index + d) % len(self.tabs))
+
+    # app
+
+    def act_help(self):
+        self.help_panel.set_visible(not self.help_panel.get_visible())
+
+    def act_quit(self):
+        self.close()
+
+    def _on_close(self, *_):
+        if self.cwd_file:
+            try:
+                with open(self.cwd_file, "w") as f:
+                    f.write(self.tab.cwd)
+            except OSError:
+                pass
+        return False
