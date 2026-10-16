@@ -19,6 +19,7 @@ class Entry(GObject.Object):
         super().__init__()
         self.path = path
         self.name = name
+        self.label = name  # what columns show; search results use a relative path
         self.is_link = stat.S_ISLNK(lst.st_mode)
         self.broken = st is None
         st = st or lst

@@ -28,7 +28,7 @@ class EntryRow(Gtk.Box):
     def bind(self, entry):
         self.entry = entry
         self.icon.set_from_gicon(icon_for(entry))
-        self.name.set_text(entry.name + ("/" if entry.is_dir else ""))
+        self.name.set_text(entry.label + ("/" if entry.is_dir else ""))
         self.size.set_text("" if entry.is_dir else human_size(entry.size))
         for cls, on in (
             ("dir", entry.is_dir),
@@ -146,6 +146,17 @@ class FileColumn(Gtk.Box):
         finally:
             self.updating = False
         self.set_cursor(cursor)
+
+    def append_entries(self, entries):
+        """Add rows at the end without moving the cursor."""
+        if not entries:
+            return
+        self.updating = True
+        try:
+            self.store.splice(self.store.get_n_items(), 0, entries)
+            self.stack.set_visible_child_name("list")
+        finally:
+            self.updating = False
 
     def clear(self, placeholder=""):
         self.set_entries([], -1, placeholder)

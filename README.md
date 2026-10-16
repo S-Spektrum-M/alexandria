@@ -11,7 +11,7 @@ pip install --user -e . && alexandria # or install the `alexandria` command
 ```
 
 Requires GTK ≥ 4.12, libadwaita and PyGObject. `pygments` (optional) enables syntax
-highlighting in the preview, and `zoxide` (optional) powers `z`.
+highlighting in the preview, `zoxide` (optional) powers `z`, and `fd` (optional) speeds up `?`.
 
 ### Shell integration (cd to the last dir on quit)
 
@@ -95,7 +95,7 @@ pop up a which-key hint.
 | `;` | shell command in cwd, selection passed as `$@` |
 | `T` | open a terminal here (`$ALEXANDRIA_TERMINAL`, default `alacritty`) |
 | `cc` `cd` `cf` `cn` | copy path / dir / filename / name without ext |
-| `/` `?` `n` `N` · `f` | find (smart-case) · live filter |
+| `/` `n` `N` · `?` · `f` | find in folder (smart-case) · search subfolders · live filter |
 | `,n ,m ,s ,e` (uppercase = reverse) · `,d` | sort by name/mtime/size/ext · dirs first |
 | `.` `R` `=` | hidden files, refresh, git diff in preview |
 | `t` `1-9` `[` `]` `Ctrl-c` | new tab, switch, prev/next, close |
@@ -132,6 +132,20 @@ session and is shared by all tabs.
 Mouse works too: click to move the cursor, click in the parent/preview column to jump there,
 double-click to open. The current directory is watched and refreshes automatically.
 
+## Search
+
+`?` searches file and folder names below the current folder (smart-case, plain text, not a
+regex). Results stream into the middle column as you type, shallowest first, labelled
+with their path relative to where you started. `Enter` or `l` jumps to a result's folder with
+the cursor on it, and `H` comes back. `h` or `Esc` leaves search. Yank, cut, trash, rename,
+marks, `f` filtering and `u` all work on results. `.` reruns the search including hidden and
+gitignored files. Results stop at 5,000.
+
+Uses [fd](https://github.com/sharkdp/fd) when installed (`fd` or `fdfind`), which skips
+gitignored files. Without it, a slower built-in walk skips hidden files but not ignored ones.
+In picker mode, `Enter` on a result picks it, folder pickers only list folders, and save mode
+saves next to the chosen result.
+
 ## Git status
 
 Inside a git work tree, each row gets a status letter: `M` modified, `A` added, `R` renamed,
@@ -157,6 +171,8 @@ alexandria/
   pdf.py       PDF rendering (Poppler / pdftoppm) and standalone PDF viewer window
   model.py     listing, natural sort, Entry object
   git.py       background `git status`, per-repo cache, status lookup
+  search.py    recursive name search (fd or a built-in walk)
+  undo.py      undo journal: recorded steps and their inverses
   fileops.py   copy/move/trash/delete/create/rename
   style.css
 ```

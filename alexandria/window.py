@@ -9,12 +9,13 @@ import time
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from . import clipboard as file_clipboard
-from . import fileops, undo
+from . import fileops, search, undo
 from .column import FileColumn
 from .git import GitTracker, find_root
 from .keymap import KEYMAP, KeyTrie, picker_keymap, pretty_seq, with_overrides
 from .model import (
     SORT_LABELS,
+    Entry,
     collapse_home,
     format_mode,
     format_mtime,
@@ -24,6 +25,7 @@ from .model import (
 )
 from .pdf import PdfViewerWindow, is_pdf
 from .preview import Preview
+from .search import smart_match, sort_results
 
 SPECIAL_KEYS = {
     "Return": "<Enter>", "KP_Enter": "<Enter>", "Escape": "<Esc>",
@@ -55,12 +57,6 @@ def _count(paths):
     return os.path.basename(paths[0]) if len(paths) == 1 else f"{len(paths)} items"
 
 
-def smart_match(query, name):
-    if query != query.lower():
-        return query in name
-    return query in name.lower()
-
-
 class Tab:
     def __init__(self, cwd, mem=None):
         self.cwd = cwd
@@ -69,6 +65,24 @@ class Tab:
         self.mem = dict(mem or {})  # dir -> name of the hovered entry
         self.marks = set()
         self.filter = ""
+        self.search = None  # SearchState while showing recursive search results
+
+
+class SearchState:
+    def __init__(self, root, query=""):
+        self.root = root
+        self.query = query
+        self.results = []  # every result so far, before the filter
+        self.job = None
+        self.running = False
+        self.error = None
+        self.truncated = False
+
+    def stop(self):
+        if self.job:
+            self.job.cancel()
+            self.job = None
+        self.running = False
 
 
 class Window(Adw.ApplicationWindow):
@@ -101,7 +115,6 @@ class Window(Adw.ApplicationWindow):
         self.visual_anchor = None
         self.visual_base = set()
         self.find_query = ""
-        self.find_dir = 1
 
         self.keymap = with_overrides(KEYMAP, picker_keymap(picker)) if picker else KEYMAP
         self.trie = KeyTrie(self.keymap)
@@ -111,6 +124,7 @@ class Window(Adw.ApplicationWindow):
 
         self.monitor = None
         self.reload_source = 0
+        self.search_source = 0
         self.msg_source = 0
 
         self.git = GitTracker(self._on_git_update)
@@ -371,23 +385,29 @@ class Window(Adw.ApplicationWindow):
         prev = self.hovered()
         same_dir = self.listed_dir == cwd
 
-        entries, err = cur
-        self._flag(entries)
-        if tab.filter:
-            entries = [e for e in entries if smart_match(tab.filter, e.name)]
-        if self.type_filter_on:
-            entries = [e for e in entries if e.is_dir or self.picker.matches(e.name)]
+        if tab.search:
+            entries, err = self._search_entries(), None
+            if focus is None and same_dir and prev:
+                focus = prev.path
+            index = next((i for i, e in enumerate(entries) if e.path == focus), None)
+        else:
+            entries, err = cur
+            self._flag(entries)
+            entries = self._visible(entries)
+            if focus is None:
+                focus = prev.name if (same_dir and prev) else tab.mem.get(cwd)
+            index = next((i for i, e in enumerate(entries) if e.name == focus), None)
         self.entries = entries
 
-        if focus is None:
-            focus = prev.name if (same_dir and prev) else tab.mem.get(cwd)
-        index = next((i for i, e in enumerate(entries) if e.name == focus), None)
         if index is None:
             index = min(self.cursor, len(entries) - 1) if same_dir else 0
         self.cursor = max(0, index)
         self.listed_dir = cwd
 
-        placeholder = err or ("no matches" if tab.filter or self.type_filter_on else "empty")
+        if tab.search:
+            placeholder = self._search_placeholder()
+        else:
+            placeholder = err or ("no matches" if tab.filter or self.type_filter_on else "empty")
         self.cur_col.set_entries(entries, self.cursor if entries else -1, placeholder)
 
         if par is None:
@@ -405,11 +425,19 @@ class Window(Adw.ApplicationWindow):
         self._git_pass(cwd, parent=par is not None)
         return False
 
+    def _visible(self, entries):
+        """Apply the live filter and the picker's file type filter."""
+        if self.tab.filter:
+            entries = [e for e in entries if smart_match(self.tab.filter, e.name)]
+        if self.type_filter_on:
+            entries = [e for e in entries if e.is_dir or self.picker.matches(e.name)]
+        return entries
+
     def _cursor_moved(self, scroll=True):
         if scroll:
             self.cur_col.set_cursor(self.cursor)
         h = self.hovered()
-        if h:
+        if h and not self.tab.search:
             self.tab.mem[self.tab.cwd] = h.name
         if self.visual_anchor is not None:
             self._apply_visual()
@@ -436,12 +464,16 @@ class Window(Adw.ApplicationWindow):
             self.message(f"Not a directory: {collapse_home(path)}", error=True)
             return
         tab = self.tab
+        if tab.search:
+            tab.search.stop()
+            tab.search = None
+            self.listed_dir = None  # search rows must not survive into the listing
         if path == tab.cwd:
             if focus:
                 self.reload(focus=focus)
             return
         h = self.hovered()
-        if h:
+        if h and os.path.dirname(h.path) == tab.cwd:
             tab.mem[tab.cwd] = h.name
         if push:
             tab.back.append(tab.cwd)
@@ -561,7 +593,7 @@ class Window(Adw.ApplicationWindow):
 
     def _update_status(self):
         visual = self.visual_anchor is not None
-        self.mode_label.set_text("VISUAL" if visual else "NORMAL")
+        self.mode_label.set_text("VISUAL" if visual else "SEARCH" if self.tab.search else "NORMAL")
         if visual:
             self.mode_label.add_css_class("visual")
         else:
@@ -578,6 +610,14 @@ class Window(Adw.ApplicationWindow):
 
         right = []
         tab = self.tab
+        if tab.search:
+            state = tab.search
+            text = f"search: {state.query}" if state.query else "search"
+            if state.running:
+                text += " …"
+            elif state.truncated:
+                text += f" (first {search.LIMIT})"
+            right.append(text)
         if tab.marks:
             right.append(f"{len(tab.marks)} selected")
         if self.yanked:
@@ -591,8 +631,9 @@ class Window(Adw.ApplicationWindow):
         status = self.git.get(self.git_root) if self.listed_dir else None
         if status and status.branch:
             right.append(f"⎇ {status.branch}")
-        arrow = "↓" if self.sort_reverse else "↑"
-        right.append(f"{SORT_LABELS[self.sort_by]} {arrow}")
+        if not tab.search:  # results keep their own order
+            arrow = "↓" if self.sort_reverse else "↑"
+            right.append(f"{SORT_LABELS[self.sort_by]} {arrow}")
         right.append(f"{self.cursor + 1 if self.entries else 0}/{len(self.entries)}")
         self.right_label.set_text("   ".join(right))
 
@@ -885,6 +926,9 @@ class Window(Adw.ApplicationWindow):
         self.act_move(len(self.entries))
 
     def act_leave(self):
+        if self.tab.search:
+            self._end_search()
+            return
         cwd = self.tab.cwd
         parent = os.path.dirname(cwd)
         if parent != cwd:
@@ -894,7 +938,9 @@ class Window(Adw.ApplicationWindow):
         h = self.hovered()
         if not h:
             return
-        if h.is_dir:
+        if self.tab.search:
+            self._jump(h)
+        elif h.is_dir:
             self.cd(h.path)
         else:
             self.act_open()
@@ -905,6 +951,9 @@ class Window(Adw.ApplicationWindow):
             return
         h = self.hovered()
         if not h:
+            return
+        if self.tab.search and not self.tab.marks:
+            self._jump(h)
             return
         if h.is_dir and not self.tab.marks:
             self.cd(h.path)
@@ -1065,7 +1114,8 @@ class Window(Adw.ApplicationWindow):
 
     def act_escape(self):
         tab = self.tab
-        if self.picker and not (self.visual_anchor is not None or tab.marks or tab.filter or self.find_query):
+        if self.picker and not (self.visual_anchor is not None or tab.marks or tab.filter
+                                or tab.search or self.find_query):
             self.close()  # nothing left to clear: Esc cancels, like a dialog
             return
         if self.visual_anchor is not None:
@@ -1076,6 +1126,8 @@ class Window(Adw.ApplicationWindow):
         elif tab.filter:
             tab.filter = ""
             self.reload()
+        elif tab.search:
+            self._end_search()
         elif self.find_query:
             self.find_query = ""
         self.whichkey.set_visible(False)
@@ -1240,7 +1292,11 @@ class Window(Adw.ApplicationWindow):
                 return
             renamed = os.path.join(os.path.dirname(h.path), focus)
             self.undo.push(f"rename of {h.name}", [undo.Renamed(h.path, renamed)])
-            self.reload(focus=focus)
+            if self.tab.search:
+                self._search_replace(h.path, renamed)
+                self.reload(focus=renamed)
+            else:
+                self.reload(focus=focus)
 
         self.prompt("Rename", h.name, on_submit=submit, select=(0, end))
 
@@ -1336,12 +1392,11 @@ class Window(Adw.ApplicationWindow):
                 return i
         return None
 
-    def act_find(self, direction):
+    def act_find(self):
         origin = self.cursor
-        self.find_dir = direction
 
         def change(q):
-            i = self._find(q, direction, origin)
+            i = self._find(q, 1, origin)
             if i is not None:
                 self.cursor = i
                 self._cursor_moved()
@@ -1353,18 +1408,157 @@ class Window(Adw.ApplicationWindow):
             self.cursor = origin
             self._cursor_moved()
 
-        self.prompt("Find" if direction > 0 else "Find ↑", on_submit=submit, on_change=change, on_cancel=cancel)
+        self.prompt("Find", on_submit=submit, on_change=change, on_cancel=cancel)
 
     def act_find_next(self, d):
         if not self.find_query:
             return
-        direction = self.find_dir * d
-        i = self._find(self.find_query, direction, self.cursor + direction)
+        i = self._find(self.find_query, d, self.cursor + d)
         if i is None:
             self.message(f"No match for “{self.find_query}”", error=True)
             return
         self.cursor = i
         self._cursor_moved()
+
+    def act_search(self):
+        tab = self.tab
+        state = tab.search
+        fresh = state is None
+        if fresh:
+            state = tab.search = SearchState(tab.cwd)
+            self._show_search()
+        original = state.query
+
+        def change(q):
+            if self.search_source:
+                GLib.source_remove(self.search_source)
+            self.search_source = GLib.timeout_add(150, run, q)
+
+        def run(q):
+            self.search_source = 0
+            if tab.search is state:
+                self._run_search(q)
+            return False
+
+        def submit(q):
+            if self.search_source:  # submitted before the debounce fired
+                GLib.source_remove(self.search_source)
+                run(q)
+            if not q.strip() and tab.search is state:
+                self._end_search()
+
+        def cancel():
+            if self.search_source:
+                GLib.source_remove(self.search_source)
+                self.search_source = 0
+            if tab.search is not state:
+                return
+            if fresh:
+                self._end_search()
+            elif state.query != original:
+                self._run_search(original)
+
+        self.prompt("Search", original, on_submit=submit, on_change=change, on_cancel=cancel)
+
+    def _run_search(self, query):
+        state = self.tab.search
+        state.stop()
+        state.query = query
+        state.results = []
+        state.error = None
+        state.truncated = False
+        if query:
+            state.running = True
+            dirs_only = bool(self.picker and self.picker.wants_dir)
+            state.job = search.Search(state.root, query, self.show_hidden, dirs_only,
+                                      self._search_batch, self._search_done).start()
+        self._show_search()
+
+    def _show_search(self):
+        self.entries = self._search_entries()
+        self.cursor = 0
+        self.listed_dir = self.tab.cwd
+        self.cur_col.set_entries(self.entries, 0 if self.entries else -1, self._search_placeholder())
+        self._cursor_moved(scroll=False)
+
+    def _search_entries(self):
+        """The current tab's results still on disk, flagged and filtered.
+        Missing ones are hidden rather than dropped, so undoing a trash
+        brings them back."""
+        results = [e for e in self.tab.search.results if os.path.lexists(e.path)]
+        return self._visible(self._flag(results))
+
+    def _search_placeholder(self):
+        state = self.tab.search
+        if state.error:
+            return state.error
+        if not state.query:
+            return "type to search below this folder"
+        return "searching…" if state.running else "no results"
+
+    def _search_state(self, job):
+        return next((t.search for t in self.tabs if t.search and t.search.job is job), None)
+
+    def _search_batch(self, job, batch):
+        state = self._search_state(job)
+        if state is None:
+            return
+        state.results.extend(batch)
+        if state is not self.tab.search:
+            return
+        rows = self._visible(self._flag(batch))
+        first = not self.entries
+        self.entries.extend(rows)
+        self.cur_col.append_entries(rows)
+        if first and self.entries:
+            self.cursor = 0
+            self.cur_col.set_cursor(0)
+            self._cursor_moved(scroll=False)
+        else:
+            self._update_status()
+
+    def _search_done(self, job, error, truncated):
+        state = self._search_state(job)
+        if state is None:
+            return
+        state.job = None
+        state.running = False
+        state.error = error
+        state.truncated = truncated
+        sort_results(state.results)
+        if state is not self.tab.search:
+            return
+        h = self.hovered()
+        self.entries = self._search_entries()
+        self.cursor = next((i for i, e in enumerate(self.entries) if h and e.path == h.path), 0)
+        self.cur_col.set_entries(self.entries, self.cursor if self.entries else -1,
+                                 self._search_placeholder())
+        self._cursor_moved(scroll=False)
+        self._git_apply(self.cur_col)
+
+    def _search_replace(self, old, new):
+        state = self.tab.search
+        for i, e in enumerate(state.results):
+            if e.path == old:
+                entry = Entry.from_path(new)
+                if entry:
+                    entry.label = os.path.join(os.path.dirname(e.label), entry.name)
+                    state.results[i] = entry
+                return
+
+    def _end_search(self):
+        tab = self.tab
+        tab.search.stop()
+        tab.search = None
+        self.listed_dir = None
+        self.reload()
+
+    def _jump(self, entry):
+        """Leave search for the result's folder, with the cursor on it."""
+        self.tab.search.stop()
+        self.tab.search = None
+        self.listed_dir = None
+        self.cd(os.path.dirname(entry.path), focus=entry.name)
 
     def act_filter(self):
         tab = self.tab
@@ -1400,6 +1594,8 @@ class Window(Adw.ApplicationWindow):
         if on == self.show_hidden:
             return
         self.show_hidden = on
+        if self.tab.search and self.tab.search.query:
+            self._run_search(self.tab.search.query)
         self.reload()
         self.message("Showing hidden files" if on else "Hiding hidden files")
 
@@ -1418,7 +1614,7 @@ class Window(Adw.ApplicationWindow):
 
     def _save_cursor(self):
         h = self.hovered()
-        if h:
+        if h and not self.tab.search:
             self.tab.mem[self.tab.cwd] = h.name
 
     def act_tab_new(self):
@@ -1431,6 +1627,8 @@ class Window(Adw.ApplicationWindow):
         if len(self.tabs) == 1:
             self.act_quit()
             return
+        if self.tab.search:
+            self.tab.search.stop()
         del self.tabs[self.tab_index]
         self.tab_index = min(self.tab_index, len(self.tabs) - 1)
         self.load_tab()
@@ -1457,6 +1655,8 @@ class Window(Adw.ApplicationWindow):
             if h and h.is_dir:
                 self.cd(h.path)
             else:
+                if h and self.tab.search:
+                    self._jump(h)  # save next to the result, not in the search root
                 self.act_save_prompt(h.name if h else None)
             return
         marks = self.tab.marks

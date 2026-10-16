@@ -58,8 +58,8 @@ KEYMAP = [
     (["cn"], "copy_path", ("stem",), "Copy filename without extension", "Operations"),
     (["V"], "view_pdf", (), "Open in PDF viewer", "Operations"),
     # Find
-    (["/"], "find", (1,), "Find next", "Find & filter"),
-    (["?"], "find", (-1,), "Find previous", "Find & filter"),
+    (["/"], "find", (), "Find", "Find & filter"),
+    (["?"], "search", (), "Search subfolders by name", "Find & filter"),
     (["n"], "find_next", (1,), "Next match", "Find & filter"),
     (["N"], "find_next", (-1,), "Previous match", "Find & filter"),
     (["f"], "filter", (), "Filter", "Find & filter"),
