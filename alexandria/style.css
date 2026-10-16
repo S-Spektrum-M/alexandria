@@ -92,6 +92,9 @@
   background: transparent;
   font-size: 0.9em;
 }
+.alex-diff {
+  border-top: 1px solid var(--border-color);
+}
 .alex-image {
   padding: 12px;
 }

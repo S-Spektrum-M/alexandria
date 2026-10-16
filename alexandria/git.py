@@ -156,6 +156,40 @@ def read_status(root):
     return RepoStatus(root, branch, files)
 
 
+# Codes whose working-tree file has something to diff against HEAD.
+DIFFABLE = {"modified", "added", "renamed", "conflict"}
+DIFF_MAX_BYTES = 256 * 1024
+
+
+def read_diff(path):
+    """`git diff HEAD` for one file, from the first hunk on. None if there's
+    nothing textual to show (no repo, no changes, binary, git failure)."""
+    root = find_root(os.path.dirname(path))
+    if not root:
+        return None
+    rel = os.path.relpath(path, root)
+    base = ["git", "--no-optional-locks", "-C", root, "diff",
+            "--no-color", "--no-ext-diff", "--no-textconv"]
+    # HEAD is missing before the first commit; then diff the index instead.
+    for cmd in (base + ["HEAD", "--", rel], base + ["--cached", "--", rel]):
+        try:
+            p = subprocess.run(
+                cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if p.returncode == 0:
+            break
+    else:
+        return None
+    out = p.stdout[:DIFF_MAX_BYTES].decode("utf-8", errors="replace")
+    start = out.find("\n@@")
+    if start < 0:
+        return None  # empty, or "Binary files … differ"
+    return out[start + 1:]
+
+
 class GitTracker:
     """Caches one RepoStatus per repo root and refreshes it off the main thread.
 

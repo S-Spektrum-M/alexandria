@@ -457,6 +457,10 @@ class Window(Adw.ApplicationWindow):
     def _on_git_update(self, _root):
         self._git_apply_all()
         self._update_status()
+        # Status often lands after the preview: load (or drop) its diff now.
+        h = self.hovered()
+        if h and self.preview.wants_diff_refresh(h):
+            self.preview.show_entry(h, self._preview_dir_loader)
 
     def _git_apply_all(self):
         cols = [self.parent_col, self.cur_col]
@@ -1221,6 +1225,13 @@ class Window(Adw.ApplicationWindow):
         self.show_hidden = on
         self.reload()
         self.message("Showing hidden files" if on else "Hiding hidden files")
+
+    def act_toggle_diff(self):
+        self.preview.show_diff = not self.preview.show_diff
+        h = self.hovered()
+        if h and not h.is_dir:
+            self.preview.show_entry(h, self._preview_dir_loader)
+        self.message("Showing git diffs" if self.preview.show_diff else "Hiding git diffs")
 
     def act_refresh(self):
         self.reload()

@@ -8,6 +8,7 @@ import zipfile
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 
 from .column import FileColumn
+from .git import DIFFABLE, read_diff
 from .model import format_mode, format_mtime, human_size, icon_for
 from .pdf import PdfDocument, is_pdf
 
@@ -55,6 +56,24 @@ def _token_types():
 
 
 TOKEN_TAGS = _token_types()
+
+
+def diff_spans(text):
+    """Highlight spans for unified diff text, one tag per line."""
+    spans = []
+    pos = 0
+    for line in text.split("\n"):
+        end = pos + len(line)
+        if line.startswith("@@"):
+            spans.append((pos, end, "subheading"))
+        elif line.startswith("+"):
+            spans.append((pos, end, "inserted"))
+        elif line.startswith("-"):
+            spans.append((pos, end, "deleted"))
+        elif line.startswith("\\"):
+            spans.append((pos, end, "comment"))
+        pos = end + 1
+    return spans
 
 
 def highlight_spans(name, text):
@@ -199,7 +218,36 @@ class Preview(Gtk.Stack):
         )
         self.text_view.add_css_class("alex-text")
         self.text_scroll = Gtk.ScrolledWindow(child=self.text_view, vexpand=True, hexpand=True)
-        self.add_named(self.text_scroll, "text")
+
+        # Git diff of the previewed file, split below its contents.
+        self.show_diff = True
+        self.diff_entry = None  # (path, git code) the current diff was made for
+        self._split_placed = False
+        self.diff_view = Gtk.TextView(
+            editable=False,
+            cursor_visible=False,
+            monospace=True,
+            wrap_mode=Gtk.WrapMode.NONE,
+            left_margin=10,
+            right_margin=10,
+            top_margin=6,
+            bottom_margin=6,
+            focusable=False,
+        )
+        self.diff_view.add_css_class("alex-text")
+        self.diff_scroll = Gtk.ScrolledWindow(
+            child=self.diff_view, vexpand=True, hexpand=True, visible=False
+        )
+        self.diff_scroll.add_css_class("alex-diff")
+        self.text_paned = Gtk.Paned(
+            orientation=Gtk.Orientation.VERTICAL,
+            start_child=self.text_scroll,
+            end_child=self.diff_scroll,
+            shrink_start_child=False,
+            shrink_end_child=False,
+            wide_handle=False,
+        )
+        self.add_named(self.text_paned, "text")
 
         self.picture = Gtk.Picture(
             content_fit=Gtk.ContentFit.CONTAIN, can_shrink=True, vexpand=True, hexpand=True
@@ -313,9 +361,13 @@ class Preview(Gtk.Stack):
                 result = dir_loader(entry.path)
                 GLib.idle_add(self._apply_dir, gen, result)
         else:
+            code = entry.git
+            want_diff = self.show_diff and code in DIFFABLE
+
             def work():
                 result = load_file(entry)
-                GLib.idle_add(self._apply_file, gen, entry, result)
+                diff = read_diff(entry.path) if want_diff and result[0] == "text" else None
+                GLib.idle_add(self._apply_file, gen, entry, result, diff, code)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -329,10 +381,15 @@ class Preview(Gtk.Stack):
             self.on_dir_shown()
         return False
 
-    def _apply_file(self, gen, entry, result):
+    def _apply_file(self, gen, entry, result, diff, code):
         if gen != self.gen:
             return False
         kind = result[0]
+        self.diff_entry = (entry.path, code) if kind == "text" else None
+        if self.wants_diff_refresh(entry):
+            # git status landed while this was loading; redo it with the new code
+            self.show_entry(entry, None)
+            return False
         if kind == "image":
             _, texture, caption = result
             self.picture.set_paintable(texture)
@@ -341,6 +398,7 @@ class Preview(Gtk.Stack):
         elif kind == "text":
             _, text, spans = result
             self._set_text(text, spans)
+            self._set_diff(diff)
             self.set_visible_child_name("text")
         elif kind == "pdf":
             _, doc, page_idx, texture, caption, w, h = result
@@ -405,6 +463,43 @@ class Preview(Gtk.Stack):
             self.on_open_pdf(self.current_pdf_entry.path, self.current_pdf_page)
 
     def _set_text(self, text, spans):
+        self.text_view.set_buffer(self._buffer(text, spans))
+        self.text_scroll.get_vadjustment().set_value(0)
+        self.text_scroll.get_hadjustment().set_value(0)
+
+    def _set_diff(self, diff):
+        if not diff:
+            self.diff_scroll.set_visible(False)
+            return
+        diff = _truncate_lines(diff.rstrip("\n"))
+        self.diff_view.set_buffer(self._buffer(diff, diff_spans(diff)))
+        self.diff_scroll.get_vadjustment().set_value(0)
+        self.diff_scroll.get_hadjustment().set_value(0)
+        self.diff_scroll.set_visible(True)
+        if not self._split_placed:
+            self._place_split()
+
+    def _place_split(self):
+        # Split evenly the first time; after that keep wherever the user dragged it.
+        h = self.get_height()
+        if h <= 0:
+            GLib.idle_add(self._place_split)
+            return False
+        self.text_paned.set_position(h // 2)
+        self._split_placed = True
+        return False
+
+    def wants_diff_refresh(self, entry):
+        """True if entry is the previewed text file and its git code changed
+        since its diff was (or wasn't) loaded."""
+        return (
+            self.show_diff
+            and self.diff_entry is not None
+            and self.diff_entry[0] == entry.path
+            and self.diff_entry[1] != entry.git
+        )
+
+    def _buffer(self, text, spans):
         buf = Gtk.TextBuffer()
         buf.set_text(text, -1)
         if spans:
@@ -419,9 +514,7 @@ class Preview(Gtk.Stack):
                 table.add(t)
             for start, end, tag in spans:
                 buf.apply_tag_by_name(tag, buf.get_iter_at_offset(start), buf.get_iter_at_offset(end))
-        self.text_view.set_buffer(buf)
-        self.text_scroll.get_vadjustment().set_value(0)
-        self.text_scroll.get_hadjustment().set_value(0)
+        return buf
 
     def _set_info(self, entry, description):
         self.info_icon.set_from_gicon(icon_for(entry))

@@ -74,6 +74,7 @@ KEYMAP = [
     ([",d"], "toggle_dirs_first", (), "Toggle directories first", "Sort & view"),
     (["."], "toggle_hidden", (), "Toggle hidden files", "Sort & view"),
     (["R"], "refresh", (), "Refresh", "Sort & view"),
+    (["="], "toggle_diff", (), "Toggle git diff in preview", "Sort & view"),
     # Tabs
     (["t"], "tab_new", (), "New tab", "Tabs"),
     (["<C-c>"], "tab_close", (), "Close tab", "Tabs"),

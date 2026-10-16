@@ -96,7 +96,7 @@ pop up a which-key hint.
 | `cc` `cd` `cf` `cn` | copy path / dir / filename / name without ext |
 | `/` `?` `n` `N` · `f` | find (smart-case) · live filter |
 | `,n ,m ,s ,e` (uppercase = reverse) · `,d` | sort by name/mtime/size/ext · dirs first |
-| `.` `R` | hidden files, refresh |
+| `.` `R` `=` | hidden files, refresh, git diff in preview |
 | `t` `1-9` `[` `]` `Ctrl-c` | new tab, switch, prev/next, close |
 | `q` | quit |
 
@@ -112,6 +112,9 @@ strongest status of anything inside it. The status bar shows the branch, with ah
 Listings are drawn first. `git status` then runs in a background thread, once per repo, and
 the indicators fill in when it returns. Cached results are painted immediately, so moving
 around inside a repo doesn't flicker.
+
+Previewing a modified, added, renamed or conflicted text file splits the preview: the file on
+top, its `git diff HEAD` below. Drag the divider to resize; `=` toggles the diff.
 
 ## Layout
 
