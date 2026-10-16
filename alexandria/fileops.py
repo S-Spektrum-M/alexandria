@@ -7,6 +7,7 @@ import tempfile
 import stat
 import threading
 import time
+import urllib.parse
 
 from gi.repository import Gio, GLib
 
@@ -303,39 +304,85 @@ def create(cwd, name):
     return rel.split(os.sep)[0], created
 
 
-def restore_from_trash(uri, dest):
-    """Move a trashed item (a trash:// URI) back to dest, never overwriting."""
+def restore_from_trash(item, dest):
+    """Put a trashed item (from find_in_trash) back at dest, never overwriting."""
+    trashed, info = item
+    if os.path.lexists(dest):
+        raise FileExistsError(f"{os.path.basename(dest)} already exists")
+    os.rename(trashed, dest)  # a trash directory is always on the item's filesystem
     try:
-        Gio.File.new_for_uri(uri).move(
-            Gio.File.new_for_path(dest), Gio.FileCopyFlags.NOFOLLOW_SYMLINKS, None, None, None
-        )
-    except GLib.Error as e:
-        raise OSError(e.message) from None
+        os.unlink(info)
+    except FileNotFoundError:
+        pass
+
+
+def _trash_dirs(path):
+    """Trash directories GIO may have put path in, per the freedesktop spec:
+    the home trash, or $topdir/.Trash/$uid or $topdir/.Trash-$uid on the
+    path's own mount. Yields (trash dir, the base for relative Path= values)."""
+    yield os.path.join(GLib.get_user_data_dir(), "Trash"), None
+    top = os.path.dirname(path)
+    while not os.path.isdir(top):  # e.g. a staging directory, since removed
+        top = os.path.dirname(top)
+    dev = os.lstat(top).st_dev
+    while top != os.path.dirname(top) and os.lstat(os.path.dirname(top)).st_dev == dev:
+        top = os.path.dirname(top)
+    uid = os.getuid()
+    yield os.path.join(top, ".Trash", str(uid)), top
+    yield os.path.join(top, f".Trash-{uid}"), top
+
+
+def _trashinfo_path(info):
+    with open(info, "rb") as f:
+        for line in f:
+            if line.startswith(b"Path="):
+                return urllib.parse.unquote_to_bytes(line[5:].strip())
+    return None
 
 
 def find_in_trash(paths, since):
-    """Map each original path to the trash:// URI of its newest copy in the
-    trash deleted at or after `since` (a Unix time). Missing paths are left out."""
-    wanted = set(paths)
+    """Map each original path to (trashed item, .trashinfo file) for its newest
+    copy in the trash trashed at or after `since` (a Unix time). Paths not
+    found are left out.
+
+    Reads the trash directories rather than trash:///, whose gvfs listing can
+    lag behind a just-trashed item that reuses a name."""
     found = {}
-    root = Gio.File.new_for_uri("trash:///")
-    try:
-        children = root.enumerate_children(
-            "standard::name,trash::orig-path,trash::deletion-date",
-            Gio.FileQueryInfoFlags.NONE, None,
-        )
-        for info in children:
-            orig = info.get_attribute_byte_string("trash::orig-path")
-            if orig not in wanted:
-                continue
-            date = info.get_deletion_date()
-            when = date.to_unix() if date else 0
-            # Deletion dates have one-second resolution.
-            if when >= int(since) - 1 and when >= found.get(orig, (-1, None))[0]:
-                found[orig] = (when, root.get_child(info.get_name()).get_uri())
-    except GLib.Error:
-        pass
-    return {orig: uri for orig, (_when, uri) in found.items()}
+    listings = {}
+    cutoff = int((since - 1) * 1e9)
+    for orig in paths:
+        want = os.fsencode(orig)
+        # GIO names a trashed "a.txt" a.txt, a.2.txt, ...; skip the rest unread.
+        prefix = os.path.basename(orig).split(".")[0]
+        best = None
+        for trash, base in _trash_dirs(orig):
+            info_dir = os.path.join(trash, "info")
+            if info_dir not in listings:
+                try:
+                    listings[info_dir] = os.listdir(info_dir)
+                except OSError:
+                    listings[info_dir] = []
+            for name in listings[info_dir]:
+                if not (name.startswith(prefix) and name.endswith(".trashinfo")):
+                    continue
+                info = os.path.join(info_dir, name)
+                try:
+                    mtime = os.stat(info).st_mtime_ns
+                    if mtime < cutoff or (best and mtime <= best[0]):
+                        continue
+                    recorded = _trashinfo_path(info)
+                except OSError:
+                    continue
+                if recorded is None:
+                    continue
+                if base is not None and not recorded.startswith(b"/"):
+                    recorded = os.path.join(os.fsencode(base), recorded)
+                if recorded == want:
+                    trashed = os.path.join(trash, "files", name[:-len(".trashinfo")])
+                    best = (mtime, (trashed, info))
+        if best:
+            found[orig] = best[1]
+    return found
 
 
 def rename(path, new_name):

@@ -106,15 +106,15 @@ class Trashed:
     def __init__(self, dest, trashed_from=None):
         self.dest = dest
         self.trashed_from = trashed_from or dest
-        self.uri = None
+        self.item = None  # (trashed item, .trashinfo file)
 
     def check(self):
-        if self.uri is None or not Gio.File.new_for_uri(self.uri).query_exists(None):
+        if self.item is None or not os.path.lexists(self.item[0]):
             return f"{_name(self.dest)} is no longer in the trash"
         return _free(self.dest)
 
     def revert(self, progress):
-        fileops.restore_from_trash(self.uri, self.dest)
+        fileops.restore_from_trash(self.item, self.dest)
 
 
 class Lost:
@@ -157,9 +157,9 @@ class Journal:
         """Look up where the trash put each trashed item, in one pass."""
         pending = [s for s in self.steps if isinstance(s, Trashed)]
         if pending:
-            uris = fileops.find_in_trash([s.trashed_from for s in pending], self.started)
+            items = fileops.find_in_trash([s.trashed_from for s in pending], self.started)
             for s in pending:
-                s.uri = uris.get(s.trashed_from)
+                s.item = items.get(s.trashed_from)
         return self
 
 

@@ -1,25 +1,15 @@
 import errno
 import os
+import shutil
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from gi.repository import Gio, GLib
-
 from alexandria import fileops, undo
 
 
-def trash_available():
-    try:
-        Gio.File.new_for_uri("trash:///").enumerate_children("standard::name", 0, None).close(None)
-        return True
-    except GLib.Error:
-        return False
-
-
-@unittest.skipUnless(trash_available(), "needs a trash:/// backend (gvfs)")
 class UndoTests(unittest.TestCase):
     def setUp(self):
         # Inside the project rather than /tmp: tmpfs mounts often have no trash.
@@ -38,11 +28,19 @@ class UndoTests(unittest.TestCase):
 
     def purge_trash(self):
         """Delete whatever these tests left in the trash."""
-        root = Gio.File.new_for_uri("trash:///")
-        for info in root.enumerate_children("standard::name,trash::orig-path", 0, None):
-            orig = info.get_attribute_byte_string("trash::orig-path") or ""
-            if orig.startswith(self.tmp.name):
-                root.get_child(info.get_name()).delete(None)
+        for trash, _base in fileops._trash_dirs(self.tmp.name + "/x"):
+            info_dir = Path(trash) / "info"
+            if not info_dir.is_dir():
+                continue
+            for info in info_dir.glob("*.trashinfo"):
+                recorded = fileops._trashinfo_path(info) or b""
+                if os.fsencode(self.tmp.name) in recorded:
+                    item = Path(trash) / "files" / info.name[:-len(".trashinfo")]
+                    if item.is_dir() and not item.is_symlink():
+                        shutil.rmtree(item)
+                    elif item.exists() or item.is_symlink():
+                        item.unlink()
+                    info.unlink()
 
     def record(self, fn, *args):
         journal = undo.Journal()
@@ -157,6 +155,20 @@ class UndoTests(unittest.TestCase):
         self.assertFalse((self.dest / "second").exists())
         self.assertEqual((self.dest / "item").read_text(), "edited")
         self.assertEqual(len(self.stack.peek().steps), 1)
+
+    def test_retrash_of_restored_name(self):
+        # gvfs's trash:/// listing lagged here; reading the trash directly doesn't.
+        for _ in range(3):
+            self.record(fileops.trash, [str(self.src)])
+            self.assertEqual(self.undo(), (1, []))
+            self.assertEqual(self.src.read_text(), "new")
+
+    def test_same_second_trashes_pick_the_newest(self):
+        self.record(fileops.trash, [str(self.src)])
+        self.src.write_text("second")
+        self.record(fileops.trash, [str(self.src)])
+        self.assertEqual(self.undo(), (1, []))
+        self.assertEqual(self.src.read_text(), "second")
 
     def test_irreversible_group(self):
         self.stack.push_irreversible("delete", "nope")
