@@ -4,9 +4,11 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
+from . import clipboard as file_clipboard
 from . import fileops
 from .column import FileColumn
 from .git import GitTracker, find_root
@@ -81,6 +83,10 @@ class Window(Adw.ApplicationWindow):
         self.tab_index = 0
         self.yanked = []
         self.yank_cut = False
+        self.file_clip_provider = None
+        self.clip_generation = 0
+        self.pending_operations = 0
+        self.transfer_progress = None
 
         self.entries = []
         self.cursor = 0
@@ -106,6 +112,7 @@ class Window(Adw.ApplicationWindow):
         self.git_root = None  # work tree of the cwd, for the status bar
 
         self._build_ui()
+        self.get_clipboard().connect("changed", self._clipboard_changed)
 
         keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self._on_key)
@@ -128,6 +135,8 @@ class Window(Adw.ApplicationWindow):
 
     def _build_ui(self):
         header = Adw.HeaderBar()
+        self.operation_spinner = Gtk.Spinner(tooltip_text="File operation in progress")
+        header.pack_end(self.operation_spinner)
         self.path_label = Gtk.Label(ellipsize=Pango.EllipsizeMode.START)
         self.path_label.add_css_class("alex-path")
         header.set_title_widget(self.path_label)
@@ -205,6 +214,15 @@ class Window(Adw.ApplicationWindow):
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         root.append(header)
         root.append(overlay)
+        self.transfer_box = Gtk.Box(spacing=12, visible=False,
+                                    margin_start=12, margin_end=12,
+                                    margin_top=6, margin_bottom=6)
+        self.transfer_bar = Gtk.ProgressBar(hexpand=True, show_text=True)
+        self.transfer_cancel = Gtk.Button(label="Cancel transfer", focusable=False)
+        self.transfer_cancel.connect("clicked", self._cancel_transfer)
+        self.transfer_box.append(self.transfer_bar)
+        self.transfer_box.append(self.transfer_cancel)
+        root.append(self.transfer_box)
         root.append(self.cmd_box)
         root.append(status)
         self.set_content(root)
@@ -758,24 +776,88 @@ class Window(Adw.ApplicationWindow):
 
     # ------------------------------------------------------- running tasks
 
-    def run_task(self, fn, done_msg, then=None):
+    def _operation_started(self):
+        self.pending_operations += 1
+        self.operation_spinner.start()
+        self.get_application().hold()
+
+    def _operation_finished(self):
+        self.pending_operations -= 1
+        if not self.pending_operations:
+            self.operation_spinner.stop()
+        self.get_application().release()
+
+    def _cancel_transfer(self, *_):
+        if self.transfer_progress:
+            self.transfer_progress.cancel.set()
+            self.transfer_cancel.set_sensitive(False)
+            self.transfer_bar.set_text("Cancelling — finishing cleanup…")
+
+    def _refresh_transfer(self):
+        progress = self.transfer_progress
+        if progress is None:
+            return False
+        state = progress.snapshot()
+        if progress.cancel.is_set():
+            self.transfer_bar.set_text("Cancelling — finishing cleanup…")
+            return True
+        copied, total = state["copied_bytes"], state["total_bytes"]
+        finished, count = state["finished_items"], state["total_items"]
+        if state["phase"] == "Preparing":
+            self.transfer_bar.pulse()
+            text = f"Preparing — {state['name']}"
+        else:
+            processed = copied + state["renamed_bytes"]
+            fraction = processed / total if total else finished / max(count, 1)
+            self.transfer_bar.set_fraction(min(fraction, 1.0))
+            speed = copied / max(time.monotonic() - state["started"], 0.001)
+            text = (f"{state['phase']} — {state['name']} · "
+                    f"{human_size(processed)} / {human_size(total)} transferred · "
+                    f"{human_size(speed)}/s · {count - finished} items remaining")
+        self.transfer_bar.set_text(text)
+        return True
+
+    def run_task(self, fn, done_msg, then=None, progress=None):
+        if self.pending_operations:
+            self.message("Wait for the current file operation to finish", error=True)
+            return
+        self._operation_started()
+        timer = None
+        if progress:
+            self.transfer_progress = progress
+            self.transfer_cancel.set_sensitive(True)
+            self.transfer_bar.set_fraction(0)
+            self.transfer_box.set_visible(True)
+            self._refresh_transfer()
+            timer = GLib.timeout_add(100, self._refresh_transfer)
+
         def worker():
-            result = fn()
+            try:
+                result = fn()
+            except Exception as e:
+                result = (0, [str(e)])
             GLib.idle_add(finish, result)
 
         def finish(result):
+            if timer is not None:
+                GLib.source_remove(timer)
+                self.transfer_box.set_visible(False)
+                self.transfer_progress = None
+            self._operation_finished()
             done, errors = result
             if errors:
                 extra = f" (+{len(errors) - 1} more)" if len(errors) > 1 else ""
                 self.message(f"{errors[0]}{extra}", error=True, timeout=8)
+            elif progress and progress.cancelled:
+                self.message(f"Transfer cancelled; {done} item(s) completed", timeout=8)
             else:
                 self.message(done_msg(done))
             if then:
-                then()
+                then(result)
             self.reload()
             return False
 
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=worker, daemon=False).start()
 
     # ============================================================= actions
 
@@ -996,19 +1078,35 @@ class Window(Adw.ApplicationWindow):
 
     # operations
 
+    def _clipboard_changed(self, clipboard):
+        self.clip_generation += 1
+        if clipboard.get_content() != self.file_clip_provider:
+            self.file_clip_provider = None
+            self.yanked = []
+            self.yank_cut = False
+            self._sync_flags()
+            self._update_status()
+
     def act_yank(self, cut):
         targets = self.targets()
         if not targets:
+            return
+        try:
+            self.file_clip_provider = file_clipboard.publish(self.get_clipboard(), targets, cut)
+        except ValueError as e:
+            self.message(str(e), error=True)
             return
         self.yanked = targets
         self.yank_cut = cut
         self.visual_anchor = None
         self.tab.marks.clear()
         self._sync_flags()
-        self.message(f"{'Cut' if cut else 'Yanked'} {len(targets)} item{'s' * (len(targets) != 1)}")
+        self.message(f"{'Cut' if cut else 'Yanked'} {len(targets)} item(s)")
         self._update_status()
 
     def act_unyank(self):
+        if self.file_clip_provider is not None and self.get_clipboard().get_content() == self.file_clip_provider:
+            self.get_clipboard().set_content(None)
         self.yanked = []
         self.yank_cut = False
         self._sync_flags()
@@ -1016,23 +1114,45 @@ class Window(Adw.ApplicationWindow):
         self._update_status()
 
     def act_paste(self, overwrite):
-        if not self.yanked:
-            self.message("Nothing yanked")
+        if self.pending_operations:
+            self.message("Wait for the current file operation to finish", error=True)
             return
-        sources, cut, dest = list(self.yanked), self.yank_cut, self.tab.cwd
+        dest = self.tab.cwd
+        generation = self.clip_generation
+        # Also guard closing/repeated paste while the asynchronous read runs.
+        self._operation_started()
 
-        def then():
-            if cut:
-                self.yanked = []
-                self.yank_cut = False
+        def received(sources, cut, error):
+            self._operation_finished()
+            if generation != self.clip_generation:
+                self.message("Clipboard changed; paste again", error=True)
+                return
+            if error or not sources:
+                self.message(error or "No files on clipboard", error=True)
+                return
 
-        verb = "Moved" if cut else "Copied"
-        self.message(f"{'Moving' if cut else 'Copying'} {len(sources)} item(s)…", timeout=0)
-        self.run_task(
-            lambda: fileops.paste(sources, dest, cut, overwrite),
-            lambda n: f"{verb} {n} item{'s' * (n != 1)}",
-            then,
-        )
+            def then(result):
+                if cut and generation == self.clip_generation:
+                    # Retain failed sources for retry, without reusing moved paths.
+                    remaining = [p for p in sources if os.path.lexists(p)]
+                    if remaining:
+                        self.file_clip_provider = file_clipboard.publish(self.get_clipboard(), remaining, True)
+                        self.yanked, self.yank_cut = remaining, True
+                    else:
+                        self.get_clipboard().set_content(None)
+                        self.yanked, self.yank_cut = [], False
+
+            progress = fileops.TransferProgress()
+            verb = "Moved" if cut else "Copied"
+            self.message(f"{'Moving' if cut else 'Copying'} {len(sources)} item(s)…", timeout=0)
+            self.run_task(
+                lambda: fileops.paste(sources, dest, cut, overwrite, progress),
+                lambda n: f"{verb} {n} item{'s' * (n != 1)}",
+                then,
+                progress=progress,
+            )
+
+        file_clipboard.read(self.get_clipboard(), received)
 
     def act_trash(self):
         targets = self.targets()
@@ -1381,6 +1501,9 @@ class Window(Adw.ApplicationWindow):
         self.close()
 
     def _on_close(self, *_):
+        if self.pending_operations:
+            self.message("A file operation is still running. Wait for it to finish before closing.", timeout=0)
+            return True
         if self.cwd_file:
             try:
                 with open(self.cwd_file, "w") as f:

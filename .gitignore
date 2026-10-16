@@ -10,3 +10,6 @@ venv/
 .ruff_cache/
 *.png
 !data/**/*.png
+
+# Disposable manual file-operation fixtures
+/manual-tests/

@@ -1,9 +1,69 @@
 """Blocking file operations. Callers run these in a worker thread."""
 
+import errno
 import os
 import shutil
+import tempfile
+import stat
+import threading
+import time
 
 from gi.repository import Gio, GLib
+
+
+class Cancelled(Exception):
+    """Cooperative cancellation before an item is committed."""
+
+
+class TransferProgress:
+    def __init__(self):
+        self.cancel = threading.Event()
+        self.lock = threading.Lock()
+        self.state = dict(phase="Preparing", name="", total_bytes=0, copied_bytes=0,
+                          renamed_bytes=0, total_items=0, finished_items=0, started=time.monotonic())
+        self.cancelled = False
+
+    def update(self, **values):
+        with self.lock:
+            self.state.update(values)
+
+    def advance(self, count):
+        with self.lock:
+            self.state["copied_bytes"] += count
+
+    def snapshot(self):
+        with self.lock:
+            return dict(self.state)
+
+    def check(self):
+        if self.cancel.is_set():
+            raise Cancelled()
+
+    def measure(self, path):
+        self.check()
+        info = os.lstat(path)
+        if stat.S_ISDIR(info.st_mode):
+            with os.scandir(path) as entries:
+                return sum(self.measure(entry.path) for entry in entries)
+        return info.st_size if stat.S_ISREG(info.st_mode) else 0
+
+    def copy_file(self, src, dest):
+        self.check()
+        info = os.lstat(src)
+        if stat.S_ISLNK(info.st_mode):
+            return shutil.copy2(src, dest, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(f"Cannot copy special file: {src}")
+        with open(src, "rb") as source, open(dest, "xb") as target:
+            while True:
+                self.check()
+                chunk = source.read(1024 * 1024)
+                if not chunk:
+                    break
+                target.write(chunk)
+                self.advance(len(chunk))
+        shutil.copystat(src, dest, follow_symlinks=False)
+        return dest
 
 
 def unique_target(path):
@@ -28,35 +88,124 @@ def _remove(path):
         os.unlink(path)
 
 
-def paste(sources, dest_dir, cut, overwrite):
+def _transfer(src, target, cut, progress=None, item_size=0):
+    """Stage a complete item before replacement; retain recoverable backups."""
+    if progress:
+        progress.check()
+    stage_dir = tempfile.mkdtemp(prefix=".alexandria-transfer-", dir=os.path.dirname(target))
+    staged = os.path.join(stage_dir, "new")
+    backup = os.path.join(stage_dir, "previous")
+    moved = False
+    committed = False
+    try:
+        if cut:
+            try:
+                os.rename(src, staged)
+                moved = True
+            except OSError as e:
+                if e.errno != errno.EXDEV:
+                    raise
+        if not moved:
+            if os.path.isdir(src) and not os.path.islink(src):
+                if progress:
+                    def ignore(directory, names):
+                        progress.check()
+                        return []
+                    shutil.copytree(src, staged, symlinks=True,
+                                    copy_function=progress.copy_file, ignore=ignore)
+                else:
+                    shutil.copytree(src, staged, symlinks=True)
+            else:
+                if progress:
+                    progress.copy_file(src, staged)
+                else:
+                    shutil.copy2(src, staged, follow_symlinks=False)
+        if progress:
+            progress.check()
+            progress.update(phase="Finishing item")
+        # Commit and cleanup are deliberately not cancellable. Finish this
+        # item before honoring cancellation, so moves never lose their source.
+        # Keep the old tree until the new one is installed. Unlike deleting
+        # first, this also supports replacing nonempty directories safely.
+        if os.path.lexists(target):
+            os.rename(target, backup)
+        try:
+            os.replace(staged, target)
+            committed = True
+            if moved and progress:
+                progress.update(renamed_bytes=progress.snapshot()["renamed_bytes"] + item_size)
+        except OSError:
+            if os.path.lexists(backup):
+                os.rename(backup, target)
+            raise
+        if cut and not moved:
+            _remove(src)  # cross-device move: only after destination is complete
+    except Exception:
+        if moved and os.path.lexists(staged):
+            try:
+                os.rename(staged, src)
+            except OSError as e:
+                raise OSError(f"Source recovery needed at {staged}: {e}") from e
+        raise
+    finally:
+        # Never erase a backup after a failed commit/rollback, or a source
+        # which could not be restored. Surface its location for recovery.
+        if os.path.lexists(backup) and not committed:
+            raise OSError(f"Replacement failed; original destination retained at {backup}")
+        if moved and os.path.lexists(staged):
+            pass
+        else:
+            shutil.rmtree(stage_dir)
+
+
+def paste(sources, dest_dir, cut, overwrite, progress=None):
     """Copy or move sources into dest_dir. Returns (done, errors)."""
     done, errors = 0, []
-    for src in sources:
+    sizes = {}
+    if progress:
+        progress.update(total_items=len(sources))
+        total = 0
+        try:
+            for src in sources:
+                progress.update(name=os.path.basename(src))
+                try:
+                    sizes[src] = progress.measure(src)
+                    total += sizes[src]
+                except OSError:
+                    pass  # the operation reports the actual per-item error
+            progress.update(total_bytes=total, phase="Transferring", started=time.monotonic())
+        except Cancelled:
+            progress.cancelled = True
+            return done, errors
+    for index, src in enumerate(sources):
         name = os.path.basename(src.rstrip(os.sep))
         target = os.path.join(dest_dir, name)
         try:
+            if progress:
+                progress.check()
+                progress.update(name=name, phase="Transferring")
             real_src = os.path.realpath(src)
             if os.path.isdir(src) and not os.path.islink(src):
-                if os.path.realpath(dest_dir) == real_src or os.path.realpath(dest_dir).startswith(real_src + os.sep):
-                    errors.append(f"{name}: cannot paste a directory into itself")
-                    continue
+                if os.path.commonpath([real_src, os.path.realpath(dest_dir)]) == real_src:
+                    raise OSError("cannot paste a directory into itself")
             same = os.path.lexists(target) and os.path.realpath(target) == real_src
             if cut and same:
-                continue  # moving onto itself is a no-op
-            if os.path.lexists(target):
-                if overwrite and not same:
-                    _remove(target)
-                else:
-                    target = unique_target(target)
-            if cut:
-                shutil.move(src, target)
-            elif os.path.isdir(src) and not os.path.islink(src):
-                shutil.copytree(src, target, symlinks=True)
-            else:
-                shutil.copy2(src, target, follow_symlinks=False)
+                continue
+            if os.path.lexists(target) and (not overwrite or same):
+                target = unique_target(target)
+            if os.path.isdir(target) and not os.path.islink(target):
+                if os.path.commonpath([real_src, os.path.realpath(target)]) == os.path.realpath(target):
+                    raise OSError("cannot overwrite a source's ancestor")
+            _transfer(src, target, cut, progress, sizes.get(src, 0))
             done += 1
-        except OSError as e:
-            errors.append(f"{name}: {e.strerror or e}")
+        except Cancelled:
+            progress.cancelled = True
+            break
+        except (OSError, shutil.Error) as e:
+            errors.append(f"{name}: {e}")
+        finally:
+            if progress:
+                progress.update(finished_items=index + 1)
     return done, errors
 
 

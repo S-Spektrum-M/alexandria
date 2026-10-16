@@ -100,6 +100,23 @@ pop up a which-key hint.
 | `t` `1-9` `[` `]` `Ctrl-c` | new tab, switch, prev/next, close |
 | `q` | quit |
 
+File copy/cut uses the desktop clipboard: `y` / `x` can be pasted in other
+Alexandria windows or GNOME Files, and `p` / `P` accepts files copied there.
+URI-only clipboards are treated as copies; remote URIs are not supported.
+`Y` clears Alexandria's own file clipboard without clearing another app's selection.
+
+Transfers stage the new item before replacing an existing destination. Folder
+overwrite replaces the whole folder, rather than merging it. A failed replacement
+restores the old destination where possible; if recovery fails, the error identifies
+the retained backup. This protects against ordinary transfer errors, not power loss.
+Transfers show bytes transferred, average copy speed, and remaining selected items.
+Use **Cancel transfer** to stop: unfinished copies are removed, existing destinations
+are preserved, and completed items stay completed. Committing an item and cleaning
+up a move finish before cancellation takes effect. Same-filesystem moves use renames,
+so their copy speed is zero. Preparing large folder transfers can take time.
+A spinner indicates an active file operation; closing is blocked until it finishes
+or cancellation cleanup completes. File operations run one at a time.
+
 Mouse works too: click to move the cursor, click in the parent/preview column to jump there,
 double-click to open. The current directory is watched and refreshes automatically.
 
