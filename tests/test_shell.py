@@ -1,9 +1,11 @@
+import json
+import os
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from gi.repository import GLib
 
@@ -17,6 +19,10 @@ class ShellPreviewTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        self.config_home = self.root / "config"
+        patcher = patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.config_home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def make_window(self):
         preview = Preview()
@@ -102,6 +108,40 @@ class ShellPreviewTests(unittest.TestCase):
 
         self.pump_until(lambda: proc.poll() is not None)
         win.message.assert_called_with("Shell command killed")
+
+    def shell_output(self, win, cmd):
+        win.act_shell()
+        win.prompt.call_args.kwargs["on_submit"](cmd)
+        self.pump_until(lambda: win.shell_proc is None)
+        while GLib.MainContext.default().pending():
+            GLib.MainContext.default().iteration(False)
+        buf = win.preview.shell_view.get_buffer()
+        return buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+
+    def write_config(self, data):
+        (self.config_home / "alexandria").mkdir(parents=True)
+        (self.config_home / "alexandria" / "config.json").write_text(json.dumps(data))
+
+    def test_shell_command_uses_path_from_config(self):
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        tool = bindir / "alexandria-test-tool"
+        tool.write_text("#!/bin/sh\necho from-config\n")
+        tool.chmod(0o755)
+        self.write_config({"env": {"PATH": [str(bindir), "/usr/bin", "/bin"]}})
+
+        win = self.make_window()
+        out = self.shell_output(win, 'alexandria-test-tool; echo "$PATH"')
+        self.assertEqual(out, f"from-config\n{bindir}:/usr/bin:/bin\n")
+
+    def test_invalid_config_reports_error_and_runs_nothing(self):
+        self.write_config({"env": {"PATH": "/usr/bin"}})
+        win = self.make_window()
+        win.act_shell()
+        win.prompt.call_args.kwargs["on_submit"]("echo hi")
+        self.assertIsNone(win.shell_proc)
+        self.assertFalse(win.preview.shell_active)
+        win.message.assert_called_with("env.PATH must be an array of strings", error=True)
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ import time
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from . import clipboard as file_clipboard
-from . import fileops, search, undo
+from . import config, fileops, search, undo
 from .column import FileColumn
 from .git import GitTracker, find_root
 from .keymap import KEYMAP, KeyTrie, picker_keymap, pretty_seq, with_overrides
@@ -1358,6 +1358,11 @@ class Window(Adw.ApplicationWindow):
         def submit(cmd):
             if not cmd.strip():
                 return
+            try:
+                env = config.shell_env(config.load())
+            except config.ConfigError as e:
+                self.message(str(e), error=True)
+                return
             if self.shell_proc is not None and self.shell_proc.poll() is None:
                 self._kill_shell_proc(self.shell_proc)
                 self.shell_proc = None
@@ -1370,7 +1375,7 @@ class Window(Adw.ApplicationWindow):
 
             try:
                 proc = subprocess.Popen(
-                    ["sh", "-c", cmd, "sh", *targets], cwd=cwd,
+                    ["/bin/sh", "-c", cmd, "sh", *targets], cwd=cwd, env=env,
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT, start_new_session=True,
                 )

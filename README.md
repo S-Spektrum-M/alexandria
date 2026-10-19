@@ -132,6 +132,17 @@ session and is shared by all tabs.
 Mouse works too: click to move the cursor, click in the parent/preview column to jump there,
 double-click to open. The current directory is watched and refreshes automatically.
 
+## Config
+
+`~/.config/alexandria/config.json` (or `$XDG_CONFIG_HOME/alexandria/config.json`) is optional.
+`env.PATH` is a list of directories joined with `:` to form the `PATH` that `;` commands run
+with (`~` is expanded). Without it they inherit Alexandria's own `PATH`. The file is reread
+for every command.
+
+```json
+{"env": {"PATH": ["~/.local/bin", "~/.cargo/bin", "/usr/local/bin", "/usr/bin", "/bin"]}}
+```
+
 ## Search
 
 `?` searches file and folder names below the current folder (smart-case, plain text, not a
