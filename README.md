@@ -130,6 +130,7 @@ pop up a which-key hint.
 | `y` `x` `p` `P` `Y` | yank, cut, paste, paste-overwrite, cancel yank |
 | `d` `D` | trash, delete permanently (confirm) |
 | `u` | undo the last copy, move, trash, rename or create |
+| `gT` · in the trash: `r` `d`/`D` `E` | open the trash · restore, delete permanently (confirm), empty trash (confirm) |
 | `a` `r` | create (`name/` makes a dir, nested paths ok), rename |
 | `o`/`Enter` `O` | open, open with… |
 | `V` | open in built-in PDF viewer |
@@ -191,6 +192,21 @@ for every command.
 ```json
 {"env": {"PATH": ["~/.local/bin", "~/.cargo/bin", "/usr/local/bin", "/usr/bin", "/bin"]}}
 ```
+
+## Trash
+
+`gT` lists everything in the trash, newest first: your home trash and the trash on each mounted
+drive. Rows show where each item was trashed from, the status bar shows when, and the preview
+works as usual. `h` or `gT` leaves.
+
+- `r` restores the hovered or selected items to where they came from, recreating the folder if
+  it's gone. If something else now has that name, the restored item gets a numbered name
+  (`notes_1.txt`) instead of overwriting it. `u` undoes a restore by trashing the items again.
+- `d` or `D` deletes them permanently, after asking. `E` empties the whole trash, after asking.
+  Neither can be undone.
+- `y` copies items out of the trash. Pasting, creating and cutting are refused there, and so are
+  drops. Dragging an item out with a move takes it out of the trash properly.
+- `Enter` opens a trashed file; restore a folder to open it.
 
 ## Drives
 

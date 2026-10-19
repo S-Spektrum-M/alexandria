@@ -2,6 +2,7 @@
 
 import errno
 import os
+import re
 import shutil
 import tempfile
 import stat
@@ -383,6 +384,174 @@ def find_in_trash(paths, since):
         if best:
             found[orig] = best[1]
     return found
+
+
+# Mounts that never hold a trash, or where statting one could stall.
+_NO_TRASH_FS = {
+    "proc", "sysfs", "devtmpfs", "devpts", "cgroup", "cgroup2", "securityfs", "pstore", "bpf",
+    "tracefs", "debugfs", "mqueue", "hugetlbfs", "configfs", "fusectl", "autofs", "efivarfs",
+    "binfmt_misc", "nsfs", "ramfs", "squashfs", "nfs", "nfs4", "cifs", "smb3", "fuse.sshfs",
+    "fuse.gvfsd-fuse", "fuse.portal", "fuse.rclone",
+}
+
+
+def _mount_points():
+    try:
+        with open("/proc/self/mountinfo") as f:
+            lines = f.readlines()
+    except OSError:
+        return []
+    points = []
+    for line in lines:
+        fields, _, rest = line.partition(" - ")
+        fields, fstype = fields.split(), rest.split(" ", 1)[0]
+        if len(fields) > 4 and fstype not in _NO_TRASH_FS:
+            # Spaces and the like are octal-escaped (\040).
+            points.append(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4]))
+    return points
+
+
+def all_trash_dirs():
+    """Every existing trash directory: (trash dir, base for relative Path= values)."""
+    dirs = [(os.path.join(GLib.get_user_data_dir(), "Trash"), None)]
+    uid = os.getuid()
+    for top in _mount_points():
+        dirs += [(os.path.join(top, ".Trash", str(uid)), top), (os.path.join(top, f".Trash-{uid}"), top)]
+    seen, found = set(), []
+    for trash, base in dirs:
+        real = os.path.realpath(trash)
+        if real not in seen and os.path.isdir(os.path.join(trash, "info")):
+            seen.add(real)
+            found.append((trash, base))
+    return found
+
+
+class TrashItem:
+    def __init__(self, trashed, info, original, deleted):
+        self.trashed = trashed  # the item itself, in the trash's files/
+        self.info = info  # its .trashinfo
+        self.original = original  # where it was trashed from
+        self.deleted = deleted  # Unix time, or None if the date is missing
+
+
+def _read_trashinfo(info, base):
+    path = deleted = None
+    with open(info, "rb") as f:
+        for line in f:
+            if line.startswith(b"Path="):
+                path = urllib.parse.unquote_to_bytes(line[5:].strip())
+            elif line.startswith(b"DeletionDate="):
+                try:
+                    deleted = time.mktime(time.strptime(line[13:].strip().decode(), "%Y-%m-%dT%H:%M:%S"))
+                except (ValueError, UnicodeDecodeError):
+                    pass
+    if path is None:
+        return None, None
+    if base is not None and not path.startswith(b"/"):
+        path = os.path.join(os.fsencode(base), path)
+    return os.fsdecode(path), deleted
+
+
+def list_trash():
+    """Everything in every trash, newest first. Items whose file is gone are left out."""
+    items = []
+    for trash, base in all_trash_dirs():
+        info_dir = os.path.join(trash, "info")
+        try:
+            names = os.listdir(info_dir)
+        except OSError:
+            continue
+        for name in names:
+            if not name.endswith(".trashinfo"):
+                continue
+            trashed = os.path.join(trash, "files", name[:-len(".trashinfo")])
+            info = os.path.join(info_dir, name)
+            try:
+                original, deleted = _read_trashinfo(info, base)
+            except OSError:
+                continue
+            if original is not None and os.path.lexists(trashed):
+                items.append(TrashItem(trashed, info, original, deleted))
+    items.sort(key=lambda i: i.deleted or 0, reverse=True)
+    return items
+
+
+def trashinfo_for(path):
+    """The .trashinfo of an item in a trash's files/ directory, or None."""
+    files = os.path.dirname(path)
+    if os.path.basename(files) != "files":
+        return None
+    info = os.path.join(os.path.dirname(files), "info", os.path.basename(path) + ".trashinfo")
+    return info if os.path.isfile(info) else None
+
+
+def restore(items):
+    """Put trashed items back where they came from. An occupied original
+    location gets a numbered name instead, and a missing folder is recreated.
+    Returns (done, errors, restored paths)."""
+    done, errors, restored = 0, [], []
+    for item in items:
+        name = os.path.basename(item.original)
+        try:
+            os.makedirs(os.path.dirname(item.original), exist_ok=True)
+            target = unique_target(item.original)
+            try:
+                os.rename(item.trashed, target)
+            except OSError as e:
+                if e.errno != errno.EXDEV:
+                    raise
+                _transfer(item.trashed, target, True)  # its folder is now on another filesystem
+            try:
+                os.unlink(item.info)
+            except FileNotFoundError:
+                pass
+            done += 1
+            restored.append(target)
+        except (OSError, shutil.Error) as e:
+            errors.append(f"{name}: {e.strerror or e}")
+    return done, errors, restored
+
+
+def delete_from_trash(items):
+    done, errors = 0, []
+    for item in items:
+        try:
+            try:
+                _remove(item.trashed)
+            except FileNotFoundError:
+                pass
+            os.unlink(item.info)  # last, so a failed delete stays listed
+            done += 1
+        except FileNotFoundError:
+            done += 1
+        except OSError as e:
+            errors.append(f"{os.path.basename(item.original)}: {e.strerror or e}")
+    return done, errors
+
+
+def empty_trash():
+    """Delete everything in every trash, including files that lost their
+    .trashinfo. Returns (items deleted, errors)."""
+    done, errors = 0, []
+    for trash, _base in all_trash_dirs():
+        for sub in ("files", "info"):
+            folder = os.path.join(trash, sub)
+            try:
+                names = os.listdir(folder)
+            except OSError:
+                continue
+            for name in names:
+                try:
+                    _remove(os.path.join(folder, name))
+                    if sub == "files":
+                        done += 1
+                except OSError as e:
+                    errors.append(f"{name}: {e.strerror or e}")
+        try:
+            os.unlink(os.path.join(trash, "directorysizes"))
+        except OSError:
+            pass
+    return done, errors
 
 
 def rename(path, new_name):

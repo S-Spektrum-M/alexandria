@@ -34,6 +34,7 @@ KEYMAP = [
     (["g<Space>"], "cd_prompt", (), "Jump to a path", "Goto"),
     (["z"], "zoxide", (), "Jump with zoxide", "Goto"),
     (["gm"], "drives", (), "Drives and mounts", "Goto"),
+    (["gT"], "trash_view", (), "Trash (r restore, d delete)", "Goto"),
     # Selection
     (["<Space>"], "toggle_mark", (), "Toggle selection", "Selection"),
     (["v"], "visual", (), "Visual mode", "Selection"),
@@ -49,6 +50,7 @@ KEYMAP = [
     (["d"], "trash", (), "Move to trash", "Operations"),
     (["D"], "delete", (), "Delete permanently", "Operations"),
     (["u"], "undo", (), "Undo last change", "Operations"),
+    (["E"], "empty_trash", (), "Empty trash (in the trash)", "Operations"),
     (["a"], "create", (), "Create file (end with / for dir)", "Operations"),
     (["r"], "rename", (), "Rename", "Operations"),
     ([";"], "shell", (), "Run shell command", "Operations"),

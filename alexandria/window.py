@@ -86,6 +86,22 @@ class SearchState:
         self.running = False
 
 
+class TrashState(SearchState):
+    """The trash, shown like search results: rows are the trashed items,
+    labelled with where they came from."""
+
+
+def _trash_entries(items):
+    entries = []
+    for item in items:
+        e = Entry.from_path(item.trashed)
+        if e:
+            e.label = collapse_home(item.original)
+            e.trash = item
+            entries.append(e)
+    return entries
+
+
 class Window(Adw.ApplicationWindow):
     def __init__(self, app, places, cwd_file=None, picker=None):
         super().__init__(application=app, title="Alexandria", default_width=1280, default_height=760)
@@ -212,7 +228,9 @@ class Window(Adw.ApplicationWindow):
         self.preview.on_dir_shown = self._git_preview_shown
         self.preview.on_dismiss_shell = self.act_dismiss_shell
 
-        self.cur_col.enable_dnd(self._drag_paths, self._drop_into(lambda: self.tab.cwd), self._on_drop)
+        cur_drop = self._drop_into(lambda: self.tab.cwd)
+        self.cur_col.enable_dnd(self._drag_paths, lambda e: None if self._in_trash() else cur_drop(e),
+                                self._on_drop)
         self.parent_col.enable_dnd(
             lambda e: [e.path],
             self._drop_into(lambda: os.path.dirname(self.tab.cwd) if self.tab.cwd != "/" else None),
@@ -392,10 +410,13 @@ class Window(Adw.ApplicationWindow):
             self.path_label.set_text(collapse_home(cwd))
             GLib.timeout_add(150, self._show_loading, gen)
 
+        in_trash = self._in_trash()
+
         def work():
             cur = self._scan(cwd)
             par = self._scan(parent) if parent != cwd else None
-            GLib.idle_add(self._apply_listing, gen, cwd, cur, par, focus)
+            trash = _trash_entries(fileops.list_trash()) if in_trash else None
+            GLib.idle_add(self._apply_listing, gen, cwd, cur, par, focus, trash)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -406,11 +427,13 @@ class Window(Adw.ApplicationWindow):
             self.preview.show_entry(None, self._preview_dir_loader)
         return False
 
-    def _apply_listing(self, gen, cwd, cur, par, focus):
+    def _apply_listing(self, gen, cwd, cur, par, focus, trash=None):
         if gen != self.list_gen:
             return False
         self.shown_gen = gen
         tab = self.tab
+        if trash is not None and self._in_trash():
+            tab.search.results = trash
         # Read at apply time so cursor moves made during the listing are kept.
         prev = self.hovered()
         same_dir = self.listed_dir == cwd
@@ -623,7 +646,8 @@ class Window(Adw.ApplicationWindow):
 
     def _update_status(self):
         visual = self.visual_anchor is not None
-        self.mode_label.set_text("VISUAL" if visual else "SEARCH" if self.tab.search else "NORMAL")
+        self.mode_label.set_text("VISUAL" if visual else "TRASH" if self._in_trash()
+                                 else "SEARCH" if self.tab.search else "NORMAL")
         if visual:
             self.mode_label.add_css_class("visual")
         else:
@@ -634,13 +658,18 @@ class Window(Adw.ApplicationWindow):
             parts = [format_mode(h.mode), "" if h.is_dir else human_size(h.size), format_mtime(h.mtime)]
             if h.is_link:
                 parts.append(f"→ {h.link_target}")
+            item = getattr(h, "trash", None)
+            if item and item.deleted:
+                parts.append(f"deleted {format_mtime(item.deleted)}")
             self.info_label.set_text("  ".join(p for p in parts if p))
         else:
             self.info_label.set_text("")
 
         right = []
         tab = self.tab
-        if tab.search:
+        if self._in_trash():
+            right.append("r restore · d delete · E empty")
+        elif tab.search:
             state = tab.search
             text = f"search: {state.query}" if state.query else "search"
             if state.running:
@@ -1188,6 +1217,8 @@ class Window(Adw.ApplicationWindow):
             self._update_status()
 
     def act_yank(self, cut):
+        if cut and self._refuse_in_trash():
+            return
         targets = self.targets()
         if not targets:
             return
@@ -1214,6 +1245,8 @@ class Window(Adw.ApplicationWindow):
         self._update_status()
 
     def act_paste(self, overwrite):
+        if self._refuse_in_trash():
+            return
         if self.pending_operations:
             self.message("Wait for the current file operation to finish", error=True)
             return
@@ -1291,13 +1324,122 @@ class Window(Adw.ApplicationWindow):
         return h.path if h and h.is_dir else None
 
     def _on_drop(self, paths, dest, cut):
+        # Moving an item out of the trash takes it out of the trash's records too.
+        infos = {p: fileops.trashinfo_for(p) for p in paths} if cut else {}
+
         def then():
             if cut:
                 self.tab.marks.difference_update(paths)
+            for p, info in infos.items():
+                if info and not os.path.lexists(p):
+                    try:
+                        os.unlink(info)
+                    except OSError:
+                        pass
 
         self._transfer(paths, dest, cut, then=then)
 
+    # the trash view
+
+    def _in_trash(self):
+        return isinstance(self.tab.search, TrashState)
+
+    def _refuse_in_trash(self):
+        if self._in_trash():
+            self.message("Not in the trash: restore (r) or copy (y) items out first", error=True)
+            return True
+        return False
+
+    def act_trash_view(self):
+        if self.picker:
+            self.message("The trash isn't available while picking", error=True)
+            return
+        tab = self.tab
+        if self._in_trash():
+            self._end_search()
+            return
+        if tab.search:
+            tab.search.stop()
+        tab.search = TrashState(tab.cwd)
+        self.listed_dir = None
+        self.visual_anchor = None
+        self.reload()
+        self.message("r restore · d/D delete permanently · E empty trash · h leave", timeout=8)
+
+    def _trash_targets(self):
+        targets = set(self.targets())
+        return [e.trash for e in self.tab.search.results if e.path in targets]
+
+    def _restore(self):
+        items = self._trash_targets()
+        if not items:
+            return
+        self.visual_anchor = None
+        self.tab.marks.clear()
+        restored = []
+
+        def work():
+            done, errors, paths = fileops.restore(items)
+            restored.extend(paths)
+            return done, errors
+
+        def finished(_result):
+            self.undo.push(f"restore of {_count([i.original for i in items])}",
+                           [undo.Made(p) for p in restored])
+            renamed = [p for p, i in zip(restored, items) if p != i.original]
+            if renamed:
+                self.message(f"Restored; {os.path.basename(renamed[0])} got a new name because "
+                             f"the original spot was taken" + (f" (+{len(renamed) - 1} more)" if len(renamed) > 1 else ""),
+                             timeout=8)
+
+        self.run_task(work, lambda n: f"Restored {n} item{'s' * (n != 1)}", finished)
+
+    def _delete_trashed(self):
+        items = self._trash_targets()
+        if not items:
+            return
+        what = os.path.basename(items[0].original) if len(items) == 1 else f"{len(items)} items"
+
+        def yes():
+            self.visual_anchor = None
+            self.tab.marks.clear()
+
+            def deleted(result):
+                if result[0]:
+                    self.undo.push_irreversible(f"permanent delete of {what}",
+                                                "permanent deletes can't be undone")
+
+            self.run_task(lambda: fileops.delete_from_trash(items),
+                          lambda n: f"Deleted {n} item{'s' * (n != 1)}", deleted)
+
+        self.confirm(f"Permanently delete {what}?", yes)
+
+    def act_empty_trash(self):
+        if not self._in_trash():
+            self.message("Open the trash (gT) to empty it", error=True)
+            return
+        n = len(self.tab.search.results)
+        if not n:
+            self.message("Trash is empty")
+            return
+
+        def yes():
+            self.visual_anchor = None
+            self.tab.marks.clear()
+
+            def emptied(result):
+                if result[0]:
+                    self.undo.push_irreversible("emptying of the trash", "permanent deletes can't be undone")
+
+            self.run_task(fileops.empty_trash, lambda n: f"Emptied the trash ({n} item{'s' * (n != 1)})",
+                          emptied)
+
+        self.confirm(f"Permanently delete all {n} item{'s' * (n != 1)} in the trash?", yes)
+
     def act_trash(self):
+        if self._in_trash():
+            self._delete_trashed()
+            return
         targets = self.targets()
         if not targets:
             return
@@ -1314,6 +1456,9 @@ class Window(Adw.ApplicationWindow):
                       lambda _r: self.undo.push(f"trash of {_count(targets)}", journal.steps))
 
     def act_delete(self):
+        if self._in_trash():
+            self._delete_trashed()
+            return
         targets = self.targets()
         if not targets:
             return
@@ -1333,6 +1478,9 @@ class Window(Adw.ApplicationWindow):
         self.confirm(f"Permanently delete {what}?", yes)
 
     def act_create(self):
+        if self._refuse_in_trash():
+            return
+
         def submit(name):
             name = name.strip()
             if not name:
@@ -1349,6 +1497,9 @@ class Window(Adw.ApplicationWindow):
         self.prompt("Create", on_submit=submit)
 
     def act_rename(self):
+        if self._in_trash():
+            self._restore()
+            return
         h = self.hovered()
         if not h:
             return
@@ -1586,6 +1737,9 @@ class Window(Adw.ApplicationWindow):
 
     def act_search(self):
         tab = self.tab
+        if self._in_trash():
+            tab.search = None
+            self.listed_dir = None
         state = tab.search
         fresh = state is None
         if fresh:
@@ -1654,6 +1808,8 @@ class Window(Adw.ApplicationWindow):
 
     def _search_placeholder(self):
         state = self.tab.search
+        if isinstance(state, TrashState):
+            return "Trash is empty"
         if state.error:
             return state.error
         if not state.query:
@@ -1719,6 +1875,12 @@ class Window(Adw.ApplicationWindow):
 
     def _jump(self, entry):
         """Leave search for the result's folder, with the cursor on it."""
+        if self._in_trash():
+            if entry.is_dir:
+                self.message("Restore it (r) to open it")
+            else:
+                self._launch(entry.path, ask=False)
+            return
         self.tab.search.stop()
         self.tab.search = None
         self.listed_dir = None
