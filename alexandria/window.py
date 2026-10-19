@@ -10,7 +10,7 @@ import time
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from . import clipboard as file_clipboard
-from . import config, fileops, search, undo
+from . import config, drives, fileops, search, undo
 from .column import FileColumn
 from .git import GitTracker, find_root
 from .keymap import KEYMAP, KeyTrie, picker_keymap, pretty_seq, with_overrides
@@ -134,8 +134,20 @@ class Window(Adw.ApplicationWindow):
         self.git = GitTracker(self._on_git_update)
         self.git_root = None  # work tree of the cwd, for the status bar
 
+        self.volumes = Gio.VolumeMonitor.get()
         self._build_ui()
         self.get_clipboard().connect("changed", self._clipboard_changed)
+        handlers = [
+            self.volumes.connect(sig, lambda *_: self._drives_changed())
+            for sig in ("volume-added", "volume-removed", "volume-changed", "mount-changed")
+        ]
+        handlers += [
+            self.volumes.connect("mount-added", self._on_mount_added),
+            # Leave before the unmount so it isn't busy, and again if a drive is pulled out.
+            self.volumes.connect("mount-pre-unmount", self._on_mount_gone),
+            self.volumes.connect("mount-removed", self._on_mount_gone),
+        ]
+        self.connect("destroy", lambda *_: [self.volumes.disconnect(h) for h in handlers])
 
         keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self._on_key)
@@ -176,6 +188,9 @@ class Window(Adw.ApplicationWindow):
         help_btn = Gtk.Button(icon_name="input-keyboard-symbolic", tooltip_text="Keybindings (~)", focusable=False)
         help_btn.connect("clicked", lambda *_: self.act_help())
         header.pack_end(help_btn)
+        drives_btn = Gtk.Button(icon_name="drive-harddisk-symbolic", tooltip_text="Drives (gm)", focusable=False)
+        drives_btn.connect("clicked", lambda *_: self.act_drives())
+        header.pack_end(drives_btn)
         hidden_btn = Gtk.ToggleButton(icon_name="view-reveal-symbolic", tooltip_text="Show hidden files (.)", focusable=False)
         hidden_btn.connect("toggled", lambda b: self._set_hidden(b.get_active()))
         self.hidden_btn = hidden_btn
@@ -213,6 +228,8 @@ class Window(Adw.ApplicationWindow):
         overlay = Gtk.Overlay(child=grid, vexpand=True)
         self.help_panel = self._build_help()
         overlay.add_overlay(self.help_panel)
+        self.drives_panel = drives.DrivesPanel(self.volumes, self._open_drive, self._eject_drive)
+        overlay.add_overlay(self.drives_panel)
         self.whichkey = Gtk.Grid(
             column_spacing=12, row_spacing=2, visible=False,
             halign=Gtk.Align.END, valign=Gtk.Align.END,
@@ -730,6 +747,19 @@ class Window(Adw.ApplicationWindow):
             elif key in ("j", "<Down>", "k", "<Up>"):
                 adj = self.help_scroll.get_vadjustment()
                 adj.set_value(adj.get_value() + (40 if key in ("j", "<Down>") else -40))
+            return True
+
+        if self.drives_panel.get_visible():
+            if key in ("<Esc>", "q", "h", "<Left>"):
+                self.drives_panel.set_visible(False)
+            elif key in ("j", "<Down>", "k", "<Up>"):
+                self.drives_panel.move(1 if key in ("j", "<Down>") else -1)
+            elif key in ("<Enter>", "l", "o", "<Right>"):
+                if self.drives_panel.selected():
+                    self._open_drive(self.drives_panel.selected())
+            elif key == "e":
+                if self.drives_panel.selected():
+                    self._eject_drive(self.drives_panel.selected())
             return True
 
         if key == "<Esc>" and self.keybuf:
@@ -1886,7 +1916,93 @@ class Window(Adw.ApplicationWindow):
     # app
 
     def act_help(self):
+        self.drives_panel.set_visible(False)
         self.help_panel.set_visible(not self.help_panel.get_visible())
+
+    # drives
+
+    def act_drives(self):
+        if self.drives_panel.get_visible():
+            self.drives_panel.set_visible(False)
+            return
+        self.help_panel.set_visible(False)
+        self.drives_panel.refresh()
+        self.drives_panel.set_visible(True)
+
+    def _drives_changed(self):
+        if self.drives_panel.get_visible():
+            self.drives_panel.refresh()
+
+    def _open_drive(self, item):
+        if item.path:
+            self.drives_panel.set_visible(False)
+            self.cd(item.path)
+            return
+        if not (item.volume and item.volume.can_mount()):
+            self.message(f"{item.name} can't be mounted", error=True)
+            return
+        self.message(f"Mounting {item.name}…", timeout=0)
+
+        def done(path, error):
+            if error:
+                self.message(f"Couldn't mount {item.name}: {error}", error=True, timeout=8)
+            elif path:
+                self._clear_message()
+                self.drives_panel.set_visible(False)
+                self.cd(path)
+            else:
+                self.message("Cancelled")
+
+        drives.mount(item.volume, self, done)
+
+    def _eject_drive(self, item):
+        method = item.eject_method()
+        if method is None:
+            self.message(f"{item.name} isn't mounted", error=True)
+            return
+        ejecting = method[1] == "eject_with_operation"
+        self.message(f"{'Ejecting' if ejecting else 'Unmounting'} {item.name}…", timeout=0)
+
+        def done(error):
+            if error:
+                self.message(f"Couldn't {'eject' if ejecting else 'unmount'} {item.name}: {error}",
+                             error=True, timeout=8)
+            elif ejecting:
+                self.message(f"{item.name} can be safely removed", timeout=8)
+            else:
+                self.message(f"Unmounted {item.name}")
+
+        drives.eject(item, self, done)
+
+    def _on_mount_added(self, _monitor, mount):
+        self._drives_changed()
+        path = mount.get_root().get_path()
+        if path and not mount.is_shadowed() and not self.drives_panel.get_visible():
+            self.message(f"{mount.get_name()} mounted at {collapse_home(path)} · gm to open", timeout=8)
+
+    def _on_mount_gone(self, _monitor, mount):
+        self._drives_changed()
+        root = mount.get_root().get_path()
+        if not root:
+            return
+        home = os.path.expanduser("~")
+
+        def inside(path):
+            return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+        for i, tab in enumerate(self.tabs):
+            tab.marks = {p for p in tab.marks if not inside(p)}
+            if not inside(tab.cwd):
+                continue
+            if i == self.tab_index:
+                self.cd(home)
+            else:
+                if tab.search:
+                    tab.search.stop()
+                    tab.search = None
+                tab.back.append(tab.cwd)
+                tab.cwd = home
+        self._update_tabs()
 
     def act_quit(self):
         self.close()

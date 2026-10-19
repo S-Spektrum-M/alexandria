@@ -125,7 +125,7 @@ pop up a which-key hint.
 | `gg` `G` · `Ctrl-u/d` · `Ctrl-b/f` | top, bottom, half page, page |
 | `H` `L` | history back / forward |
 | `K` `J` | scroll preview |
-| `gh` `gc` `gd` `gt` `g/` · `g Space` · `z` | goto home/config/downloads/tmp/root · path prompt (Tab completes) · zoxide |
+| `gh` `gc` `gd` `gt` `g/` · `g Space` · `z` · `gm` | goto home/config/downloads/tmp/root · path prompt (Tab completes) · zoxide · drives |
 | `Space` `v` `Ctrl-a` `Ctrl-r` `Esc` | toggle select, visual mode, select all, invert, clear |
 | `y` `x` `p` `P` `Y` | yank, cut, paste, paste-overwrite, cancel yank |
 | `d` `D` | trash, delete permanently (confirm) |
@@ -191,6 +191,17 @@ for every command.
 ```json
 {"env": {"PATH": ["~/.local/bin", "~/.cargo/bin", "/usr/local/bin", "/usr/bin", "/bin"]}}
 ```
+
+## Drives
+
+`gm` (or the drive button in the header) lists drives: USB sticks, SD cards, other partitions,
+and anything gvfs has mounted with a local path, such as a phone opened in GNOME Files. Each row
+shows where it's mounted and the free space. `j`/`k` to move, `Enter` or `l` to open (mounting it
+first if needed, asking for a password if it's encrypted), `e` to eject or unmount, `Esc` to close.
+`e` ejects when the drive supports it, which also powers USB sticks down; otherwise it unmounts.
+
+When a drive is mounted while Alexandria is open, the status bar says so. Tabs inside a drive
+that is being unmounted or pulled out move to your home folder first, so they don't keep it busy.
 
 ## Search
 

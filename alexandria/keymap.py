@@ -33,6 +33,7 @@ KEYMAP = [
     (["g/"], "goto", ("/",), "Go to /", "Goto"),
     (["g<Space>"], "cd_prompt", (), "Jump to a path", "Goto"),
     (["z"], "zoxide", (), "Jump with zoxide", "Goto"),
+    (["gm"], "drives", (), "Drives and mounts", "Goto"),
     # Selection
     (["<Space>"], "toggle_mark", (), "Toggle selection", "Selection"),
     (["v"], "visual", (), "Visual mode", "Selection"),
