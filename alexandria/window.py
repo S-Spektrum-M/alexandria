@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -126,6 +127,9 @@ class Window(Adw.ApplicationWindow):
         self.reload_source = 0
         self.search_source = 0
         self.msg_source = 0
+        self.shell_proc = None
+        self.shell_gen = 0
+        self.shell_killed = False
 
         self.git = GitTracker(self._on_git_update)
         self.git_root = None  # work tree of the cwd, for the status bar
@@ -191,6 +195,7 @@ class Window(Adw.ApplicationWindow):
         self.preview.dir_column.connect("cursor-changed", self._on_preview_clicked)
         self.preview.on_open_pdf = self.open_pdf_viewer
         self.preview.on_dir_shown = self._git_preview_shown
+        self.preview.on_dismiss_shell = self.act_dismiss_shell
 
         grid = Gtk.Grid(column_homogeneous=True, vexpand=True, hexpand=True)
         grid.attach(self.parent_col, 0, 0, 1, 1)
@@ -1323,6 +1328,29 @@ class Window(Adw.ApplicationWindow):
                       lambda result: self.undo.reverted(group, result[0]),
                       progress=progress if group.needs_progress() else None)
 
+    def _kill_shell_proc(self, proc):
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except OSError:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        def force_kill():
+            try:
+                proc.wait(timeout=0.2)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except OSError:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+        threading.Thread(target=force_kill, daemon=True).start()
+
     def act_shell(self):
         targets = self.targets()
         cwd = self.tab.cwd
@@ -1330,25 +1358,87 @@ class Window(Adw.ApplicationWindow):
         def submit(cmd):
             if not cmd.strip():
                 return
+            if self.shell_proc is not None and self.shell_proc.poll() is None:
+                self._kill_shell_proc(self.shell_proc)
+                self.shell_proc = None
+
+            self.shell_gen += 1
+            gen = self.shell_gen
+            self.shell_killed = False
+            self.preview.show_shell(cmd)
+            self.message(f"$ {cmd}", timeout=0)
+
+            try:
+                proc = subprocess.Popen(
+                    ["sh", "-c", cmd, "sh", *targets], cwd=cwd,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, start_new_session=True,
+                )
+            except OSError as e:
+                msg = str(e)
+                self.preview.append_shell_output(msg + "\n")
+                self.preview.finish_shell(None, error=msg)
+                self.message(msg, error=True)
+                return
+
+            self.shell_proc = proc
 
             def worker():
                 try:
-                    p = subprocess.run(
-                        ["sh", "-c", cmd, "sh", *targets], cwd=cwd,
-                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT, text=True, start_new_session=True,
-                    )
-                    out = (p.stdout or "").strip().splitlines()
-                    last = out[-1] if out else ""
-                    msg = (f"exit {p.returncode}: " if p.returncode else "") + (last or "done")
-                    GLib.idle_add(self.message, msg, p.returncode != 0, 8)
-                except OSError as e:
-                    GLib.idle_add(self.message, str(e), True)
+                    while True:
+                        chunk = os.read(proc.stdout.fileno(), 4096)
+                        if not chunk:
+                            break
+                        text = chunk.decode("utf-8", errors="replace").replace("\r\n", "\n")
+                        GLib.idle_add(on_chunk, gen, text)
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        proc.stdout.close()
+                    except OSError:
+                        pass
+                    rc = proc.wait()
+                    GLib.idle_add(on_done, gen, proc, rc)
+
+            def on_chunk(g, text):
+                if g == self.shell_gen and self.preview.shell_active:
+                    self.preview.append_shell_output(text)
+                return False
+
+            def on_done(g, p, rc):
+                if self.shell_proc is p:
+                    self.shell_proc = None
+                if g != self.shell_gen or not self.preview.shell_active:
+                    return False
+                killed = self.shell_killed
+                self.preview.finish_shell(rc, killed=killed)
+                if killed:
+                    self.message(f"Killed: {cmd}", error=True, timeout=4)
+                else:
+                    msg = f"exit {rc}: {cmd}" if rc else f"Done: {cmd}"
+                    self.message(msg, error=rc != 0, timeout=8)
+                return False
 
             threading.Thread(target=worker, daemon=True).start()
-            self.message(f"$ {cmd}", timeout=0)
 
         self.prompt("Shell  ($@ = selection)", on_submit=submit)
+
+    def act_dismiss_shell(self):
+        proc = self.shell_proc
+        running = proc is not None and proc.poll() is None
+        if not running and not self.preview.shell_active:
+            return
+        self.shell_gen += 1
+        if running:
+            self.shell_killed = True
+            self.shell_proc = None
+            self._kill_shell_proc(proc)
+            self.message("Shell command killed")
+        else:
+            self.message("")
+        self.preview.hide_shell()
+        self.preview.show_entry(self.hovered(), self._preview_dir_loader)
 
     def act_terminal(self):
         term = os.environ.get("ALEXANDRIA_TERMINAL", "alacritty")

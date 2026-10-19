@@ -92,7 +92,7 @@ pop up a which-key hint.
 | `a` `r` | create (`name/` makes a dir, nested paths ok), rename |
 | `o`/`Enter` `O` | open, open with… |
 | `V` | open in built-in PDF viewer |
-| `;` | shell command in cwd, selection passed as `$@` |
+| `;` `Q` | shell command in cwd (selection passed as `$@`, output in preview) · dismiss / kill |
 | `T` | open a terminal here (`$ALEXANDRIA_TERMINAL`, default `alacritty`) |
 | `cc` `cd` `cf` `cn` | copy path / dir / filename / name without ext |
 | `/` `n` `N` · `?` · `f` | find in folder (smart-case) · search subfolders · live filter |

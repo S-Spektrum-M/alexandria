@@ -345,10 +345,106 @@ class Preview(Gtk.Stack):
         self.pdf_box.append(self.pdf_scroll)
         self.add_named(self.pdf_box, "pdf")
 
+        # Shell command output preview
+        self.shell_active = False
+        self.on_dismiss_shell = None
+
+        self.shell_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.shell_box.add_css_class("alex-shell-box")
+
+        self.shell_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.shell_bar.add_css_class("alex-shell-bar")
+
+        self.shell_cmd_label = Gtk.Label(hexpand=True, xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        self.shell_cmd_label.add_css_class("monospace")
+        self.shell_cmd_label.add_css_class("heading")
+
+        self.shell_status_label = Gtk.Label(xalign=1)
+        self.shell_status_label.add_css_class("dim-label")
+        self.shell_status_label.add_css_class("caption")
+
+        self.shell_dismiss_btn = Gtk.Button(
+            icon_name="window-close-symbolic", tooltip_text="Dismiss / kill (Q)", focusable=False
+        )
+        self.shell_dismiss_btn.connect("clicked", lambda *_: self._on_shell_dismiss())
+
+        self.shell_bar.append(self.shell_cmd_label)
+        self.shell_bar.append(self.shell_status_label)
+        self.shell_bar.append(self.shell_dismiss_btn)
+
+        self.shell_view = Gtk.TextView(
+            editable=False,
+            cursor_visible=False,
+            monospace=True,
+            wrap_mode=Gtk.WrapMode.WORD_CHAR,
+            left_margin=10,
+            right_margin=10,
+            top_margin=6,
+            bottom_margin=6,
+            focusable=False,
+        )
+        self.shell_view.add_css_class("alex-text")
+        self.shell_scroll = Gtk.ScrolledWindow(child=self.shell_view, vexpand=True, hexpand=True)
+
+        self.shell_box.append(self.shell_bar)
+        self.shell_box.append(self.shell_scroll)
+        self.add_named(self.shell_box, "shell")
+
+    def _on_shell_dismiss(self):
+        if self.on_dismiss_shell:
+            self.on_dismiss_shell()
+
+    def show_shell(self, cmd, status="running… (Q to kill)"):
+        self.gen += 1
+        self.shell_active = True
+        self.shell_cmd_label.set_text(f"$ {cmd}")
+        self.shell_status_label.set_text(status)
+        self.shell_status_label.remove_css_class("error")
+        buf = Gtk.TextBuffer()
+        self.shell_view.set_buffer(buf)
+        self.set_visible_child_name("shell")
+
+    def append_shell_output(self, text):
+        if not self.shell_active:
+            return
+        buf = self.shell_view.get_buffer()
+        end_iter = buf.get_end_iter()
+        buf.insert(end_iter, text, -1)
+        adj = self.shell_scroll.get_vadjustment()
+        adj.set_value(max(adj.get_lower(), adj.get_upper() - adj.get_page_size()))
+
+    def set_shell_output(self, text):
+        if not self.shell_active:
+            return
+        buf = Gtk.TextBuffer()
+        buf.set_text(text, -1)
+        self.shell_view.set_buffer(buf)
+
+    def finish_shell(self, returncode, killed=False, error=None):
+        if not self.shell_active:
+            return
+        if killed:
+            self.shell_status_label.set_text("killed (Q to dismiss)")
+            self.shell_status_label.add_css_class("error")
+        elif error:
+            self.shell_status_label.set_text(f"error (Q to dismiss)")
+            self.shell_status_label.add_css_class("error")
+        elif returncode == 0:
+            self.shell_status_label.set_text("exit 0 (Q to dismiss)")
+            self.shell_status_label.remove_css_class("error")
+        else:
+            self.shell_status_label.set_text(f"exit {returncode} (Q to dismiss)")
+            self.shell_status_label.add_css_class("error")
+
+    def hide_shell(self):
+        self.shell_active = False
+
     # -- loading ----------------------------------------------------------
 
     def show_entry(self, entry, dir_loader):
         """dir_loader(path) -> (entries, error, cursor) and runs off-thread."""
+        if self.shell_active:
+            return
         self.gen += 1
         gen = self.gen
         if entry is None:
@@ -372,7 +468,7 @@ class Preview(Gtk.Stack):
         threading.Thread(target=work, daemon=True).start()
 
     def _apply_dir(self, gen, result):
-        if gen != self.gen:
+        if gen != self.gen or self.shell_active:
             return False
         entries, err, cursor = result
         self.dir_column.set_entries(entries, cursor, err)
@@ -382,7 +478,7 @@ class Preview(Gtk.Stack):
         return False
 
     def _apply_file(self, gen, entry, result, diff, code):
-        if gen != self.gen:
+        if gen != self.gen or self.shell_active:
             return False
         kind = result[0]
         self.diff_entry = (entry.path, code) if kind == "text" else None
@@ -451,7 +547,7 @@ class Preview(Gtk.Stack):
         threading.Thread(target=work, daemon=True).start()
 
     def _apply_pdf_page(self, gen, idx, texture, caption):
-        if gen != self.gen or idx != self.current_pdf_page:
+        if gen != self.gen or idx != self.current_pdf_page or self.shell_active:
             return False
         self.pdf_picture.set_paintable(texture)
         self.pdf_caption.set_text(caption)
@@ -525,6 +621,8 @@ class Preview(Gtk.Stack):
         self.info_details.set_text("\n".join(l for l in lines if l is not None))
 
     def show_message(self, text):
+        if self.shell_active:
+            return
         self.gen += 1
         self.empty.set_text(text)
         self.set_visible_child_name("empty")
@@ -535,6 +633,10 @@ class Preview(Gtk.Stack):
         child = self.get_visible_child_name()
         if child == "text":
             adj = self.text_scroll.get_vadjustment()
+            step = 20 * lines
+            adj.set_value(max(adj.get_lower(), min(adj.get_upper() - adj.get_page_size(), adj.get_value() + step)))
+        elif child == "shell":
+            adj = self.shell_scroll.get_vadjustment()
             step = 20 * lines
             adj.set_value(max(adj.get_lower(), min(adj.get_upper() - adj.get_page_size(), adj.get_value() + step)))
         elif child == "pdf":

@@ -51,6 +51,7 @@ KEYMAP = [
     (["a"], "create", (), "Create file (end with / for dir)", "Operations"),
     (["r"], "rename", (), "Rename", "Operations"),
     ([";"], "shell", (), "Run shell command", "Operations"),
+    (["Q"], "dismiss_shell", (), "Dismiss / kill shell command", "Operations"),
     (["T"], "terminal", (), "Open terminal here", "Operations"),
     (["cc"], "copy_path", ("path",), "Copy path", "Operations"),
     (["cd"], "copy_path", ("dir",), "Copy directory path", "Operations"),
