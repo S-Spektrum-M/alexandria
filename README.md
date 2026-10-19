@@ -132,6 +132,14 @@ session and is shared by all tabs.
 Mouse works too: click to move the cursor, click in the parent/preview column to jump there,
 double-click to open. The current directory is watched and refreshes automatically.
 
+Drag and drop works with other apps (browsers, editors, GNOME Files) and between Alexandria
+windows. Dragging a selected row drags the whole selection. Drop on a folder row to drop into
+that folder, or on empty space to drop into the column's folder. Like GNOME Files, a drop moves
+within a filesystem and copies across filesystems; hold Shift to move or Ctrl to copy. Drops go
+through the same transfer as paste, with progress, cancel and `u` undo. Dropping files back into
+the folder they came from does nothing, and remote URLs (e.g. an image dragged from a web page)
+aren't accepted.
+
 ## Config
 
 `~/.config/alexandria/config.json` (or `$XDG_CONFIG_HOME/alexandria/config.json`) is optional.

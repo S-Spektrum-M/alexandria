@@ -197,6 +197,14 @@ class Window(Adw.ApplicationWindow):
         self.preview.on_dir_shown = self._git_preview_shown
         self.preview.on_dismiss_shell = self.act_dismiss_shell
 
+        self.cur_col.enable_dnd(self._drag_paths, self._drop_into(lambda: self.tab.cwd), self._on_drop)
+        self.parent_col.enable_dnd(
+            lambda e: [e.path],
+            self._drop_into(lambda: os.path.dirname(self.tab.cwd) if self.tab.cwd != "/" else None),
+            self._on_drop,
+        )
+        self.preview.dir_column.enable_dnd(lambda e: [e.path], self._drop_into(self._preview_dir), self._on_drop)
+
         grid = Gtk.Grid(column_homogeneous=True, vexpand=True, hexpand=True)
         grid.attach(self.parent_col, 0, 0, 1, 1)
         grid.attach(self.cur_col, 1, 0, 4, 1)
@@ -1193,7 +1201,7 @@ class Window(Adw.ApplicationWindow):
                 self.message(error or "No files on clipboard", error=True)
                 return
 
-            def then(result):
+            def then():
                 if cut and generation == self.clip_generation:
                     # Retain failed sources for retry, without reusing moved paths.
                     remaining = [p for p in sources if os.path.lexists(p)]
@@ -1204,29 +1212,60 @@ class Window(Adw.ApplicationWindow):
                         self.get_clipboard().set_content(None)
                         self.yanked, self.yank_cut = [], False
 
-            progress = fileops.TransferProgress()
-            journal = undo.Journal()
-            verb = "Moved" if cut else "Copied"
-            label = f"{'move' if cut else 'copy'} of {_count(sources)}"
-
-            def work():
-                result = fileops.paste(sources, dest, cut, overwrite, progress, journal)
-                journal.finish()
-                return result
-
-            def finished(result):
-                self.undo.push(label, journal.steps)
-                then(result)
-
-            self.message(f"{'Moving' if cut else 'Copying'} {len(sources)} item(s)…", timeout=0)
-            self.run_task(
-                work,
-                lambda n: f"{verb} {n} item{'s' * (n != 1)}",
-                finished,
-                progress=progress,
-            )
+            self._transfer(sources, dest, cut, overwrite, then)
 
         file_clipboard.read(self.get_clipboard(), received)
+
+    def _transfer(self, sources, dest, cut, overwrite=False, then=None):
+        """Copy or move sources into dest with progress, recording undo."""
+        progress = fileops.TransferProgress()
+        journal = undo.Journal()
+        verb = "Moved" if cut else "Copied"
+        label = f"{'move' if cut else 'copy'} of {_count(sources)}"
+
+        def work():
+            result = fileops.paste(sources, dest, cut, overwrite, progress, journal)
+            journal.finish()
+            return result
+
+        def finished(_result):
+            self.undo.push(label, journal.steps)
+            if then:
+                then()
+
+        self.message(f"{'Moving' if cut else 'Copying'} {len(sources)} item(s)…", timeout=0)
+        self.run_task(
+            work,
+            lambda n: f"{verb} {n} item{'s' * (n != 1)}",
+            finished,
+            progress=progress,
+        )
+
+    # drag and drop
+
+    def _drag_paths(self, entry):
+        """A drag from the current column carries the selection if it includes the row."""
+        if entry.path in self.tab.marks:
+            return sorted(self.tab.marks)
+        return [entry.path]
+
+    def _drop_into(self, fallback):
+        def dest(entry):
+            if entry is not None and entry.is_dir:
+                return entry.path
+            return fallback()
+        return dest
+
+    def _preview_dir(self):
+        h = self.hovered()
+        return h.path if h and h.is_dir else None
+
+    def _on_drop(self, paths, dest, cut):
+        def then():
+            if cut:
+                self.tab.marks.difference_update(paths)
+
+        self._transfer(paths, dest, cut, then=then)
 
     def act_trash(self):
         targets = self.targets()
