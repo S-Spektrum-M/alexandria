@@ -52,7 +52,7 @@ KEYMAP = [
     (["u"], "undo", (), "Undo last change", "Operations"),
     (["E"], "empty_trash", (), "Empty trash (in the trash)", "Operations"),
     (["a"], "create", (), "Create file (end with / for dir)", "Operations"),
-    (["r"], "rename", (), "Rename", "Operations"),
+    (["r"], "rename", (), "Rename (several selected: in $EDITOR)", "Operations"),
     ([";"], "shell", (), "Run shell command", "Operations"),
     (["Q"], "dismiss_shell", (), "Dismiss / kill shell command", "Operations"),
     (["T"], "terminal", (), "Open terminal here", "Operations"),

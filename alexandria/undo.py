@@ -70,6 +70,28 @@ class Renamed:
         os.rename(self.new, self.old)
 
 
+class BulkRenamed:
+    """A bulk rename. Reverted all at once, since swaps can't be undone one at a time."""
+
+    def __init__(self, pairs):
+        self.pairs = pairs
+        self.prints = [fingerprint(new) for _old, new in pairs]
+        self.path = pairs[0][1]
+
+    def check(self):
+        news = {new for _old, new in self.pairs}
+        for (old, new), print_ in zip(self.pairs, self.prints):
+            reason = _unchanged(new, print_) or (None if old in news else _free(old))
+            if reason:
+                return reason
+        return None
+
+    def revert(self, progress):
+        done, errors = fileops.bulk_rename([(new, old) for old, new in self.pairs])
+        if errors:
+            raise OSError(errors[0])
+
+
 class MovedAcross:
     """A move between filesystems: copied over, then the source removed."""
 

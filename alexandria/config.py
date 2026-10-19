@@ -8,6 +8,8 @@ commands run with; without it they inherit Alexandria's own PATH.
 
 import json
 import os
+import shlex
+import shutil
 
 
 class ConfigError(Exception):
@@ -43,3 +45,15 @@ def shell_env(config, base=None):
             raise ConfigError("env.PATH must be an array of strings")
         env["PATH"] = ":".join(os.path.expanduser(p) for p in path)
     return env
+
+
+def editor_command(env):
+    """$VISUAL or $EDITOR as an argument list, else the first common editor on PATH."""
+    for var in ("VISUAL", "EDITOR"):
+        if env.get(var):
+            return shlex.split(env[var])
+    for name in ("nvim", "vim", "vi", "nano"):
+        found = shutil.which(name, path=env.get("PATH"))
+        if found:
+            return [found]
+    return None

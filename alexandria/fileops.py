@@ -554,6 +554,68 @@ def empty_trash():
     return done, errors
 
 
+def plan_bulk_rename(paths, text, base):
+    """Pair each path with its line in the edited text (paths relative to
+    base, one per line, in order). Returns [(old, new)] for the lines that
+    changed, or raises ValueError explaining why nothing should be renamed."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    if len(lines) != len(paths):
+        raise ValueError(f"Expected {len(paths)} lines but got {len(lines)}; nothing renamed")
+    pairs = []
+    for old, line in zip(paths, lines):
+        if not line.strip():
+            raise ValueError(f"The line for {os.path.basename(old)} is empty; nothing renamed")
+        new = os.path.normpath(os.path.join(base, line))
+        if new != old:
+            pairs.append((old, new))
+    olds, seen = {o for o, _ in pairs}, set()
+    for old, new in pairs:
+        rel = os.path.relpath(new, base)
+        if new in seen:
+            raise ValueError(f"Two lines are both {rel}; nothing renamed")
+        seen.add(new)
+        if os.path.lexists(new) and new not in olds:
+            raise ValueError(f"{rel} already exists; nothing renamed")
+        if not os.path.isdir(os.path.dirname(new)):
+            raise ValueError(f"Folder {os.path.relpath(os.path.dirname(new), base)} doesn't exist; nothing renamed")
+        if os.path.commonpath([old, new]) == old:
+            raise ValueError(f"Can't move {os.path.basename(old)} into itself; nothing renamed")
+    return pairs
+
+
+def bulk_rename(pairs):
+    """Rename every (old, new) pair. Each item first gets a temporary name,
+    so swaps and cycles (a -> b, b -> a) work. Returns (done pairs, errors)."""
+    staged = []
+    try:
+        for old, new in pairs:
+            tmp = tempfile.mktemp(prefix=".alexandria-rename-", dir=os.path.dirname(old))
+            os.rename(old, tmp)
+            staged.append((old, tmp, new))
+    except OSError as e:
+        for old, tmp, _new in reversed(staged):
+            os.rename(tmp, old)
+        return [], [f"{os.path.basename(old)}: {e.strerror or e}"]
+    done, errors = [], []
+    for old, tmp, new in staged:
+        try:
+            if os.path.lexists(new):  # appeared since the plan was checked
+                raise FileExistsError(errno.EEXIST, "something else now has that name")
+            os.rename(tmp, new)
+            done.append((old, new))
+        except OSError as e:
+            errors.append(f"{os.path.basename(old)}: {e.strerror or e}")
+            try:
+                if os.path.lexists(old):
+                    raise FileExistsError(errno.EEXIST, "taken")
+                os.rename(tmp, old)
+            except OSError:
+                errors.append(f"{os.path.basename(old)} was left as {tmp}")
+    return done, errors
+
+
 def rename(path, new_name):
     target = os.path.join(os.path.dirname(path), new_name)
     if os.path.lexists(target) and os.path.realpath(target) != os.path.realpath(path):

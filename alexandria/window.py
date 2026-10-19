@@ -4,6 +4,7 @@ import os
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -121,6 +122,7 @@ class Window(Adw.ApplicationWindow):
         self.file_clip_provider = None
         self.clip_generation = 0
         self.pending_operations = 0
+        self.bulk_renaming = False
         self.transfer_progress = None
         self.undo = undo.UndoStack()
 
@@ -1500,6 +1502,9 @@ class Window(Adw.ApplicationWindow):
         if self._in_trash():
             self._restore()
             return
+        if len(self.targets()) > 1:
+            self._bulk_rename(self.targets())
+            return
         h = self.hovered()
         if not h:
             return
@@ -1524,6 +1529,87 @@ class Window(Adw.ApplicationWindow):
                 self.reload(focus=focus)
 
         self.prompt("Rename", h.name, on_submit=submit, select=(0, end))
+
+    def _bulk_rename(self, paths):
+        """Edit the names in $EDITOR in a terminal, then rename to match."""
+        if self.bulk_renaming:
+            self.message("Already editing names; finish in the editor first", error=True)
+            return
+        if any("\n" in p for p in paths):
+            self.message("Can't bulk rename names containing a newline", error=True)
+            return
+        base = self.tab.cwd
+        try:
+            env = config.shell_env(config.load())
+        except config.ConfigError as e:
+            self.message(str(e), error=True)
+            return
+        editor = config.editor_command(env)
+        if not editor:
+            self.message("Set $EDITOR to bulk rename", error=True)
+            return
+        original = "".join(os.path.relpath(p, base) + "\n" for p in paths)
+        fd, tmp = tempfile.mkstemp(prefix="alexandria-rename-", suffix=".txt")
+        with os.fdopen(fd, "w") as f:
+            f.write(original)
+        term = os.environ.get("ALEXANDRIA_TERMINAL", "alacritty")
+        tab = self.tab
+        self.bulk_renaming = True
+        self.message(f"Renaming {len(paths)} items in {os.path.basename(editor[0])}: "
+                     "save and quit to apply, quit without saving to cancel", timeout=0)
+
+        def worker():
+            error = text = None
+            try:
+                subprocess.run([term, "-e", *editor, tmp], env=env, start_new_session=True,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+                with open(tmp) as f:
+                    text = f.read()
+            except OSError as e:
+                error = f"{term}: {e.strerror or e}"
+            finally:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+            GLib.idle_add(edited, text, error)
+
+        def edited(text, error):
+            self.bulk_renaming = False
+            if error:
+                self.message(error, error=True)
+                return False
+            if text == original:
+                self.message("No names changed")
+                return False
+            try:
+                pairs = fileops.plan_bulk_rename(paths, text, base)
+            except ValueError as e:
+                self.message(str(e), error=True, timeout=8)
+                return False
+            if not pairs:
+                self.message("No names changed")
+                return False
+            done = []
+
+            def work():
+                renamed, errors = fileops.bulk_rename(pairs)
+                done.extend(renamed)
+                return len(renamed), errors
+
+            def finished(_result):
+                if done:
+                    self.undo.push(f"rename of {len(done)} items", [undo.BulkRenamed(done)])
+                if tab.search and not self._in_trash():
+                    for old, new in done:
+                        self._search_replace(old, new)
+                tab.marks.difference_update(old for old, _new in done)
+
+            self.run_task(work, lambda n: f"Renamed {n} item{'s' * (n != 1)}", finished)
+            return False
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def act_undo(self):
         if self.pending_operations:

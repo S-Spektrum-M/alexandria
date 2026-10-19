@@ -131,7 +131,7 @@ pop up a which-key hint.
 | `d` `D` | trash, delete permanently (confirm) |
 | `u` | undo the last copy, move, trash, rename or create |
 | `gT` · in the trash: `r` `d`/`D` `E` | open the trash · restore, delete permanently (confirm), empty trash (confirm) |
-| `a` `r` | create (`name/` makes a dir, nested paths ok), rename |
+| `a` `r` | create (`name/` makes a dir, nested paths ok), rename (several selected: bulk rename in `$EDITOR`) |
 | `o`/`Enter` `O` | open, open with… |
 | `V` | open in built-in PDF viewer |
 | `;` `Q` | shell command in cwd (selection passed as `$@`, output in preview) · dismiss / kill |
@@ -192,6 +192,20 @@ for every command.
 ```json
 {"env": {"PATH": ["~/.local/bin", "~/.cargo/bin", "/usr/local/bin", "/usr/bin", "/bin"]}}
 ```
+
+## Bulk rename
+
+With more than one item selected, `r` opens their names in `$VISUAL` or `$EDITOR` (else the
+first of nvim, vim, vi or nano), one per line, inside `$ALEXANDRIA_TERMINAL -e` (default
+`alacritty`). Edit the names, then save and quit; quitting without saving changes nothing.
+The terminal has to stay open until the editor exits, as `alacritty -e` does.
+
+- Lines are paths relative to the current folder, so `old.txt` → `sub/new.txt` also moves it,
+  as long as `sub` exists. In search results the lines are the paths shown in the column.
+- Swaps and cycles work (`a` ↔ `b`): every item first gets a temporary name.
+- Nothing is renamed if the line count changed, a line is empty, two lines are the same, or a
+  new name is already taken by something not being renamed.
+- `u` undoes the whole rename at once.
 
 ## Trash
 
