@@ -87,7 +87,7 @@ class SearchState:
 
 
 class Window(Adw.ApplicationWindow):
-    def __init__(self, app, path, cwd_file=None, picker=None, focus=None):
+    def __init__(self, app, places, cwd_file=None, picker=None):
         super().__init__(application=app, title="Alexandria", default_width=1280, default_height=760)
         self.cwd_file = cwd_file
         self.picker = picker
@@ -98,7 +98,7 @@ class Window(Adw.ApplicationWindow):
         self.sort_reverse = False
         self.dirs_first = True
 
-        self.tabs = [Tab(path, {path: focus} if focus else None)]
+        self.tabs = [Tab(path, {path: focus} if focus else None) for path, focus in places]
         self.tab_index = 0
         self.yanked = []
         self.yank_cut = False

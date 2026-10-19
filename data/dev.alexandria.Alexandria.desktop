@@ -3,7 +3,7 @@ Type=Application
 Name=Alexandria
 GenericName=File Manager
 Comment=Keyboard-driven file manager with yazi-style columns
-Exec=env PYTHONPATH=/home/som/Projects/alexandria python3 -m alexandria %f
+Exec=env PYTHONPATH=@REPO@ @PYTHON@ -m alexandria %F
 Icon=dev.alexandria.Alexandria
 Terminal=false
 StartupNotify=true

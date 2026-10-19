@@ -20,12 +20,11 @@ CSS_PATH = os.path.join(os.path.dirname(__file__), "style.css")
 
 
 class Application(Adw.Application):
-    def __init__(self, path, cwd_file, picker=None, focus=None):
+    def __init__(self, places, cwd_file, picker=None):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
-        self.path = path
+        self.places = places
         self.cwd_file = cwd_file
         self.picker = picker
-        self.focus = focus
 
     def do_startup(self):
         Adw.Application.do_startup(self)
@@ -43,13 +42,29 @@ class Application(Adw.Application):
     def do_activate(self):
         from .window import Window
 
-        win = Window(self, self.path, self.cwd_file, self.picker, self.focus)
+        win = Window(self, self.places, self.cwd_file, self.picker)
         win.present()
+
+
+def place(path, select=False):
+    """(directory, name to put the cursor on) for a command-line path, or None."""
+    path = os.path.abspath(os.path.expanduser(path))
+    if select and os.path.lexists(path) and path != "/":
+        return os.path.split(path)
+    if os.path.isdir(path):
+        return path, None
+    if os.path.lexists(path):
+        return os.path.split(path)
+    return None
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="alexandria", description="A yazi-style GTK4 file manager")
-    parser.add_argument("path", nargs="?", default=os.getcwd(), help="directory (or file) to open")
+    parser.add_argument("paths", nargs="*", metavar="PATH", help="directories (or files) to open, one tab each")
+    parser.add_argument(
+        "--select", action="store_true",
+        help="open each PATH's parent with the cursor on it, even for directories",
+    )
     parser.add_argument("--cwd-file", help="write the last directory to this file on exit")
     parser.add_argument(
         "--pick", choices=MODES,
@@ -71,19 +86,19 @@ def main(argv=None):
     picker_only = (args.chooser_file, args.filter, args.title, args.accept_label, args.parent_window)
     if not args.pick and any(picker_only):
         parser.error("--chooser-file, --filter, --title, --accept-label and --parent-window need --pick")
+    if args.pick and len(args.paths) > 1:
+        parser.error("--pick takes one PATH")
 
-    path = os.path.abspath(os.path.expanduser(args.path))
-    focus = name = None
-    if not os.path.isdir(path):
-        parent, base = os.path.split(path)
-        if os.path.exists(path):
-            path, focus = parent, base
-        elif args.pick == "save" and os.path.isdir(parent):
-            path, name = parent, base
-        else:
-            path = os.path.expanduser("~")
-    if args.pick == "save" and not name:
-        name = focus or ""
+    places = [p for p in (place(p, args.select) for p in args.paths or [os.getcwd()]) if p]
+    name = None
+    if args.pick == "save" and not places:
+        parent, base = os.path.split(os.path.abspath(os.path.expanduser(args.paths[0])))
+        if os.path.isdir(parent):
+            places, name = [(parent, None)], base
+    if not places:
+        places = [(os.path.expanduser("~"), None)]
+    if args.pick == "save" and name is None:
+        name = places[0][1] or ""
 
     picker = None
     if args.pick:
@@ -91,7 +106,7 @@ def main(argv=None):
             args.pick, name, args.filter,
             window_title=args.title, accept_label=args.accept_label, parent_window=args.parent_window,
         )
-    app = Application(path, args.cwd_file, picker, focus)
+    app = Application(places, args.cwd_file, picker)
     status = app.run([sys.argv[0]])
     if picker is None:
         return status

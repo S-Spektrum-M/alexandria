@@ -6,7 +6,7 @@ Miller columns: **parent │ current │ preview**.
 ## Run
 
 ```sh
-python3 -m alexandria [PATH]          # from this directory
+python3 -m alexandria [PATH…]         # from this directory; one tab per PATH
 pip install --user -e . && alexandria # or install the `alexandria` command
 ```
 
@@ -72,6 +72,47 @@ Details:
 - `SaveFiles` (saving several files at once) asks for a folder.
 - Set `ALEXANDRIA_PICKER` in the unit's environment to launch something other than
   `python3 -m alexandria`. Logs: `journalctl --user -u alexandria-portal`.
+
+### As the "Show in folder" file manager (Firefox, VS Code, notifications…)
+
+`alexandria.filemanager1` is an `org.freedesktop.FileManager1` service. Apps call this service
+for "Show in folder" / "Reveal in file manager", and Nautilus normally provides it.
+
+```sh
+data/filemanager1/install.sh              # no sudo needed
+data/filemanager1/install.sh --uninstall  # back to Nautilus
+```
+
+| Method | Opens |
+| --- | --- |
+| `ShowFolders` | each folder in its own tab |
+| `ShowItems` | each item's folder, with the cursor on the item; one tab per folder |
+| `ShowItemProperties` | same as `ShowItems` (there's no properties dialog) |
+
+Only local `file://` URIs are shown; anything else is skipped, as are items that no longer
+exist. Each call opens a new window (Alexandria is one process per window). The caller's startup
+id is passed to it as the Wayland activation token, so the window gets focus.
+
+The installer:
+- adds a systemd user unit, started with the graphical session, and a D-Bus activation file in
+  `~/.local/share/dbus-1/services/`
+- installs `dev.alexandria.Alexandria.desktop` into `~/.local/share/applications/` with this
+  checkout's path filled in
+
+How it wins over Nautilus:
+- **Activation.** Nautilus ships `/usr/share/dbus-1/services/org.freedesktop.FileManager1.service`.
+  The session bus reads `~/.local/share` before `/usr/share` and ignores a second file for the
+  same name (dbus-broker logs `Ignoring duplicate name`), so when nobody owns the name, a call
+  starts Alexandria.
+- **A running Nautilus.** Activation only happens while the name is unowned, and any running
+  Nautilus (a window, or the search provider in the overview) owns it and won't give it up.
+  That's why the service starts with the session: it owns the name first, and a Nautilus started
+  later can't take it. If Nautilus got there first, the service waits in the bus queue and takes
+  over as soon as Nautilus exits (`nautilus -q`). The installer tells you when that's the case.
+
+The command line does the same thing: `alexandria DIR…` opens one tab per directory, and
+`alexandria --select PATH…` opens each path's parent with the cursor on it.
+Logs: `journalctl --user -u alexandria-filemanager1`.
 
 ## Keys
 
