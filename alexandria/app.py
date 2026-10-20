@@ -20,11 +20,12 @@ CSS_PATH = os.path.join(os.path.dirname(__file__), "style.css")
 
 
 class Application(Adw.Application):
-    def __init__(self, places, cwd_file, picker=None):
+    def __init__(self, places, cwd_file, picker=None, search=None):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
         self.places = places
         self.cwd_file = cwd_file
         self.picker = picker
+        self.search = search
 
     def do_startup(self):
         Adw.Application.do_startup(self)
@@ -42,7 +43,7 @@ class Application(Adw.Application):
     def do_activate(self):
         from .window import Window
 
-        win = Window(self, self.places, self.cwd_file, self.picker)
+        win = Window(self, self.places, self.cwd_file, self.picker, initial_search=self.search)
         win.present()
 
 
@@ -65,6 +66,7 @@ def main(argv=None):
         "--select", action="store_true",
         help="open each PATH's parent with the cursor on it, even for directories",
     )
+    parser.add_argument("--search", metavar="QUERY", help="open with search query active in the directory")
     parser.add_argument("--cwd-file", help="write the last directory to this file on exit")
     parser.add_argument(
         "--pick", choices=MODES,
@@ -106,7 +108,7 @@ def main(argv=None):
             args.pick, name, args.filter,
             window_title=args.title, accept_label=args.accept_label, parent_window=args.parent_window,
         )
-    app = Application(places, args.cwd_file, picker)
+    app = Application(places, args.cwd_file, picker, search=args.search)
     status = app.run([sys.argv[0]])
     if picker is None:
         return status

@@ -104,7 +104,7 @@ def _trash_entries(items):
 
 
 class Window(Adw.ApplicationWindow):
-    def __init__(self, app, places, cwd_file=None, picker=None):
+    def __init__(self, app, places, cwd_file=None, picker=None, initial_search=None):
         super().__init__(application=app, title="Alexandria", default_width=1280, default_height=760)
         self.cwd_file = cwd_file
         self.picker = picker
@@ -183,6 +183,9 @@ class Window(Adw.ApplicationWindow):
             else:
                 hint = "Ctrl-Enter picks the current directory" if picker.wants_dir else "Enter to choose"
                 self.message(f"{hint} · q to cancel", timeout=8)
+
+        if initial_search:
+            GLib.idle_add(lambda: self.act_search(initial_search))
 
     # ------------------------------------------------------------------ UI
 
@@ -1828,7 +1831,7 @@ class Window(Adw.ApplicationWindow):
         self.cursor = i
         self._cursor_moved()
 
-    def act_search(self):
+    def act_search(self, initial_query=""):
         tab = self.tab
         if self._in_trash():
             tab.search = None
@@ -1838,7 +1841,7 @@ class Window(Adw.ApplicationWindow):
         if fresh:
             state = tab.search = SearchState(tab.cwd)
             self._show_search()
-        original = state.query
+        original = initial_query or state.query
 
         def change(q):
             if self.search_source:
@@ -1870,6 +1873,8 @@ class Window(Adw.ApplicationWindow):
                 self._run_search(original)
 
         self.prompt("Search", original, on_submit=submit, on_change=change, on_cancel=cancel)
+        if initial_query:
+            self._run_search(initial_query)
 
     def _run_search(self, query):
         state = self.tab.search

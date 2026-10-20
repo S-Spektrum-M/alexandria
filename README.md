@@ -114,6 +114,23 @@ The command line does the same thing: `alexandria DIR…` opens one tab per dire
 `alexandria --select PATH…` opens each path's parent with the cursor on it.
 Logs: `journalctl --user -u alexandria-filemanager1`.
 
+### As the GNOME Shell search provider (overview search)
+
+`alexandria.searchprovider` is an `org.gnome.Shell.SearchProvider2` service. When you press `Super`
+and type in GNOME Shell, the overview queries Alexandria to search your files.
+
+```sh
+data/searchprovider/install.sh              # asks for sudo once, to add the search-provider file
+data/searchprovider/install.sh --uninstall  # back to default
+```
+
+- Results show the filename, icon, and parent folder path (`~/...`).
+- Clicking a result reveals it in Alexandria (`--select` for files, or enters the folder).
+- Clicking the Alexandria search section header opens Alexandria in `~` with the query active.
+- Uses `fd` (or walks the tree) asynchronously without blocking GNOME Shell.
+- The installer registers the search provider in `/usr/local/share/gnome-shell/search-providers/`
+  (GNOME Shell ignores `~/.local/share` for these) and sets up a systemd user unit. Logs: `journalctl --user -u alexandria-searchprovider`.
+
 ## Keys
 
 Press `~` (or F1) in the app for the full list. Multi-key sequences (`g…`, `c…`, `,…`)
