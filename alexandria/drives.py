@@ -20,7 +20,14 @@ class Item:
 
     @property
     def path(self):
-        return self.mount.get_root().get_path() if self.mount else None
+        if not self.mount:
+            return None
+        root = self.mount.get_root()
+        if hasattr(root, "get_path"):
+            p = root.get_path()
+            if p:
+                return p
+        return resolve_mount_path(root, self.mount)
 
     def eject_method(self):
         """(object, method name) that removes this item, or None.
@@ -35,11 +42,87 @@ class Item:
         return None
 
 
+def normalize_uri(uri):
+    """Normalize user input to a valid network URI."""
+    uri = uri.strip()
+    if not uri:
+        return ""
+    if uri.startswith(("//", "\\\\")):
+        return "smb://" + uri[2:].replace("\\", "/")
+    if ":" in uri and "://" not in uri and "@" in uri:
+        user_host, path = uri.split(":", 1)
+        path = "/" + path.lstrip("/")
+        return f"sftp://{user_host}{path}"
+    if "://" not in uri:
+        return "smb://" + uri.lstrip("/")
+    return uri
+
+
+def resolve_mount_path(gfile_or_root, mount=None):
+    """Try to find the local POSIX path for a GFile/GMount (including GVfs FUSE)."""
+    if gfile_or_root is None and mount is None:
+        return None
+
+    # Try GFile get_path
+    if gfile_or_root is not None:
+        try:
+            path = gfile_or_root.get_path()
+            if path and os.path.exists(path):
+                return path
+        except Exception:
+            pass
+
+    # Try enclosing mount root get_path
+    if mount is None and gfile_or_root is not None:
+        try:
+            mount = gfile_or_root.find_enclosing_mount(None)
+        except Exception:
+            pass
+
+    if mount is not None:
+        try:
+            root = mount.get_root()
+            root_path = root.get_path()
+            if root_path and os.path.exists(root_path):
+                if gfile_or_root is not None:
+                    root_uri = getattr(root, "get_uri", lambda: None)()
+                    file_uri = getattr(gfile_or_root, "get_uri", lambda: None)()
+                    if file_uri and root_uri and file_uri.startswith(root_uri):
+                        rel = file_uri[len(root_uri):].lstrip("/")
+                        full = os.path.join(root_path, rel) if rel else root_path
+                        if os.path.exists(full):
+                            return full
+                return root_path
+        except Exception:
+            pass
+
+    # Fallback to inspecting GVFS FUSE directory
+    uid = os.getuid()
+    runtime = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    gvfs_dir = os.path.join(runtime, "gvfs")
+    if os.path.isdir(gvfs_dir) and mount is not None:
+        try:
+            root_uri = getattr(mount.get_root(), "get_uri", lambda: "")() or ""
+            scheme = root_uri.split(":", 1)[0] if ":" in root_uri else ""
+            if scheme:
+                for entry in os.listdir(gvfs_dir):
+                    if entry.startswith(scheme):
+                        cand = os.path.join(gvfs_dir, entry)
+                        if os.path.isdir(cand):
+                            return cand
+        except Exception:
+            pass
+
+    return None
+
+
 def list_items(monitor):
     items = [Item(volume=v) for v in monitor.get_volumes()]
     for m in monitor.get_mounts():
-        if m.get_volume() is None and not m.is_shadowed() and m.get_root().get_path():
-            items.append(Item(mount=m))
+        if m.get_volume() is None and not m.is_shadowed():
+            item = Item(mount=m)
+            if item.path:
+                items.append(item)
     return items
 
 
@@ -79,7 +162,7 @@ class DrivesPanel(Gtk.Box):
         self.list.connect("row-activated", lambda _l, row: self.on_open(self.items[row.get_index()]))
         self.empty = Gtk.Label(label="No drives", xalign=0)
         self.empty.add_css_class("dim-label")
-        hint = Gtk.Label(label="Enter open (mounts if needed) · e eject / unmount · Esc close", xalign=0)
+        hint = Gtk.Label(label="Enter open (mounts if needed) · e eject / unmount · s connect to server · Esc close", xalign=0)
         hint.add_css_class("dim-label")
         for w in (heading, self.list, self.empty, hint):
             self.append(w)
@@ -162,3 +245,67 @@ def eject(item, window, callback):
         callback(None)
 
     getattr(obj, method)(Gio.MountUnmountFlags.NONE, Gtk.MountOperation.new(window), None, done)
+
+
+def mount_uri(uri, window, callback):
+    """Mount a network location URI, then callback(path, error message or None)."""
+    norm_uri = normalize_uri(uri)
+    if not norm_uri:
+        callback(None, None)
+        return
+
+    try:
+        gfile = Gio.File.new_for_uri(norm_uri)
+    except Exception as e:
+        callback(None, str(e))
+        return
+
+    mount_op = Gtk.MountOperation.new(window) if window else None
+
+    def done(source, result):
+        try:
+            source.mount_enclosing_volume_finish(result)
+        except GLib.Error as e:
+            if e.matches(Gio.io_error_quark(), Gio.IOErrorEnum.ALREADY_MOUNTED):
+                pass
+            else:
+                callback(None, None if is_handled(e) else e.message)
+                return
+
+        path = resolve_mount_path(source)
+        if path and os.path.exists(path):
+            callback(path, None)
+            return
+
+        # FUSE mapping might take a few milliseconds
+        retries = [6]
+
+        def check_path():
+            p = resolve_mount_path(source)
+            if p and os.path.exists(p):
+                callback(p, None)
+                return GLib.SOURCE_REMOVE
+            retries[0] -= 1
+            if retries[0] > 0:
+                return GLib.SOURCE_CONTINUE
+            # Report success but note path wasn't found
+            try:
+                m = source.find_enclosing_mount(None)
+                name = m.get_name() if m else norm_uri
+            except Exception:
+                name = norm_uri
+            callback(None, f"Mounted {name}, but local path could not be resolved.")
+            return GLib.SOURCE_REMOVE
+
+        GLib.timeout_add(100, check_path)
+
+    try:
+        gfile.mount_enclosing_volume(
+            Gio.MountMountFlags.NONE,
+            mount_op,
+            None,
+            done,
+        )
+    except GLib.Error as e:
+        callback(None, None if is_handled(e) else e.message)
+

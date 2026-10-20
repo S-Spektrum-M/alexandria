@@ -34,6 +34,7 @@ KEYMAP = [
     (["g<Space>"], "cd_prompt", (), "Jump to a path", "Goto"),
     (["z"], "zoxide", (), "Jump with zoxide", "Goto"),
     (["gm"], "drives", (), "Drives and mounts", "Goto"),
+    (["gs"], "connect_server", (), "Connect to server", "Goto"),
     (["gT"], "trash_view", (), "Trash (r restore, d delete)", "Goto"),
     # Selection
     (["<Space>"], "toggle_mark", (), "Toggle selection", "Selection"),

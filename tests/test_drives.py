@@ -77,6 +77,21 @@ class Listing(unittest.TestCase):
         self.assertEqual(drives.free_space("/run/user/1000/gvfs/mtp:host=x"), "")
         self.assertIn("free of", drives.free_space("/"))
 
+    def test_normalize_uri(self):
+        self.assertEqual(drives.normalize_uri("//server/share"), "smb://server/share")
+        self.assertEqual(drives.normalize_uri(r"\\server\share"), "smb://server/share")
+        self.assertEqual(drives.normalize_uri("user@host:path/sub"), "sftp://user@host/path/sub")
+        self.assertEqual(drives.normalize_uri("192.168.1.10/data"), "smb://192.168.1.10/data")
+        self.assertEqual(drives.normalize_uri("smb://nas/files"), "smb://nas/files")
+        self.assertEqual(drives.normalize_uri("sftp://user@server/home"), "sftp://user@server/home")
+        self.assertEqual(drives.normalize_uri("   "), "")
+
+    def test_mount_uri_empty(self):
+        called = []
+        drives.mount_uri("", None, lambda path, err: called.append((path, err)))
+        self.assertEqual(called, [(None, None)])
+
+
 
 if __name__ == "__main__":
     unittest.main()

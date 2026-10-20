@@ -125,7 +125,7 @@ pop up a which-key hint.
 | `gg` `G` · `Ctrl-u/d` · `Ctrl-b/f` | top, bottom, half page, page |
 | `H` `L` | history back / forward |
 | `K` `J` | scroll preview |
-| `gh` `gc` `gd` `gt` `g/` · `g Space` · `z` · `gm` | goto home/config/downloads/tmp/root · path prompt (Tab completes) · zoxide · drives |
+| `gh` `gc` `gd` `gt` `g/` · `g Space` · `z` · `gm` · `gs` | goto home/config/downloads/tmp/root · path prompt (Tab completes) · zoxide · drives · connect to server |
 | `Space` `v` `Ctrl-a` `Ctrl-r` `Esc` | toggle select, visual mode, select all, invert, clear |
 | `y` `x` `p` `P` `Y` | yank, cut, paste, paste-overwrite, cancel yank |
 | `d` `D` | trash, delete permanently (confirm) |
@@ -222,13 +222,19 @@ works as usual. `h` or `gT` leaves.
   drops. Dragging an item out with a move takes it out of the trash properly.
 - `Enter` opens a trashed file; restore a folder to open it.
 
-## Drives
+## Drives & network shares
 
 `gm` (or the drive button in the header) lists drives: USB sticks, SD cards, other partitions,
-and anything gvfs has mounted with a local path, such as a phone opened in GNOME Files. Each row
+and anything gvfs has mounted with a local path, such as a phone or network share. Each row
 shows where it's mounted and the free space. `j`/`k` to move, `Enter` or `l` to open (mounting it
-first if needed, asking for a password if it's encrypted), `e` to eject or unmount, `Esc` to close.
-`e` ejects when the drive supports it, which also powers USB sticks down; otherwise it unmounts.
+first if needed, asking for a password if it's encrypted), `e` to eject or unmount, `s` to connect
+to a network server, `Esc` to close. `e` ejects when the drive supports it, which also powers USB
+sticks down; otherwise it unmounts.
+
+`gs` (or `s` in the drives panel) prompts for a network server URI to mount (`smb://server/share`,
+`sftp://user@host/path`, `davs://...`, `nfs://...`). Typing a URI or UNC path (`//server/share`)
+in `g Space` (`cd`) connects to it directly. GIO/GTK handles credential and password prompts. Once
+connected, Alexandria jumps to the share, and it appears in `gm` for easy unmounting.
 
 When a drive is mounted while Alexandria is open, the status bar says so. Tabs inside a drive
 that is being unmounted or pulled out move to your home folder first, so they don't keep it busy.

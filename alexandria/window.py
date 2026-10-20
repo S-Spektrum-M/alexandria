@@ -791,6 +791,9 @@ class Window(Adw.ApplicationWindow):
             elif key == "e":
                 if self.drives_panel.selected():
                     self._eject_drive(self.drives_panel.selected())
+            elif key == "s":
+                self.drives_panel.set_visible(False)
+                self.act_connect_server()
             return True
 
         if key == "<Esc>" and self.keybuf:
@@ -1106,9 +1109,13 @@ class Window(Adw.ApplicationWindow):
         start = collapse_home(self.tab.cwd).rstrip("/") + "/"
 
         def submit(text):
-            if not text.strip():
+            t = text.strip()
+            if not t:
                 return
-            p = os.path.expanduser(text.strip())
+            if t.startswith(("//", "\\\\")) or any(t.startswith(s) for s in ("smb://", "sftp://", "nfs://", "dav://", "davs://", "ftp://")):
+                self.connect_server(t)
+                return
+            p = os.path.expanduser(t)
             if not os.path.isabs(p):
                 p = os.path.join(self.tab.cwd, p)
             p = os.path.normpath(p)
@@ -2176,6 +2183,32 @@ class Window(Adw.ApplicationWindow):
         self.help_panel.set_visible(False)
         self.drives_panel.refresh()
         self.drives_panel.set_visible(True)
+
+    def act_connect_server(self):
+        self.help_panel.set_visible(False)
+        self.drives_panel.set_visible(False)
+
+        def submit(uri):
+            self.connect_server(uri)
+
+        self.prompt("server", "smb://", on_submit=submit)
+
+    def connect_server(self, uri):
+        norm = drives.normalize_uri(uri)
+        if not norm:
+            return
+        self.message(f"Connecting to {norm}…", timeout=0)
+
+        def done(path, error):
+            if error:
+                self.message(f"Couldn't connect: {error}", error=True, timeout=8)
+            elif path:
+                self._clear_message()
+                self.cd(path)
+            else:
+                self.message("Cancelled")
+
+        drives.mount_uri(norm, self, done)
 
     def _drives_changed(self):
         if self.drives_panel.get_visible():
