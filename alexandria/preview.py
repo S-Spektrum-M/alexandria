@@ -9,7 +9,7 @@ from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 
 from .column import FileColumn
 from .git import DIFFABLE, read_diff
-from .model import format_mode, format_mtime, human_size, icon_for
+from .model import format_mode, format_mtime, human_size, icon_for, on_gvfs
 from .pdf import PdfDocument, is_pdf
 
 try:
@@ -22,6 +22,9 @@ except ImportError:  # highlighting is optional
 MAX_BYTES = 128 * 1024
 MAX_LINES = 600
 IMAGE_MAX = 1600
+# Images and PDFs bigger than this aren't rendered off network shares: poppler
+# reads most of a PDF to show page one, which takes ~20 s for 40 MB over smb.
+REMOTE_RENDER_MAX = 8 * 1024 * 1024
 
 # token -> (light, dark)
 PALETTE = [
@@ -153,6 +156,9 @@ def load_file(entry):
     ctype, _ = Gio.content_type_guess(entry.name, head)
     mime = Gio.content_type_get_mime_type(ctype) or ctype
 
+    if entry.size > REMOTE_RENDER_MAX and on_gvfs(path) and (mime.startswith("image/") or is_pdf(path, mime)):
+        return ("info", f"{Gio.content_type_get_description(ctype)}\nnot previewed on a network share")
+
     if mime.startswith("image/"):
         try:
             pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, IMAGE_MAX, IMAGE_MAX, True)
@@ -201,6 +207,7 @@ class Preview(Gtk.Stack):
         self.add_css_class("alex-preview")
         self.set_transition_type(Gtk.StackTransitionType.NONE)
         self.gen = 0
+        self.loaded_gen = 0
 
         self.dir_column = FileColumn(show_size=False)
         self.add_named(self.dir_column, "dir")
@@ -465,7 +472,16 @@ class Preview(Gtk.Stack):
                 diff = read_diff(entry.path) if want_diff and result[0] == "text" else None
                 GLib.idle_add(self._apply_file, gen, entry, result, diff, code)
 
+            GLib.timeout_add(150, self._show_loading, gen, entry)
+
         threading.Thread(target=work, daemon=True).start()
+
+    def _show_loading(self, gen, entry):
+        # Only for slow loads (network shares), so fast ones don't flicker.
+        if gen == self.gen and not self.shell_active and self.loaded_gen != gen:
+            self._set_info(entry, "loading…")
+            self.set_visible_child_name("info")
+        return False
 
     def _apply_dir(self, gen, result):
         if gen != self.gen or self.shell_active:
@@ -480,6 +496,7 @@ class Preview(Gtk.Stack):
     def _apply_file(self, gen, entry, result, diff, code):
         if gen != self.gen or self.shell_active:
             return False
+        self.loaded_gen = gen
         kind = result[0]
         self.diff_entry = (entry.path, code) if kind == "text" else None
         if self.wants_diff_refresh(entry):

@@ -4,7 +4,7 @@ import os
 
 from gi.repository import Gio, GLib, Gtk, Pango
 
-from .model import collapse_home, human_size
+from .model import collapse_home, human_size, on_gvfs
 
 
 class Item:
@@ -128,7 +128,7 @@ def list_items(monitor):
 
 def free_space(path):
     """'12 GB free of 64 GB', or "" for gvfs FUSE paths, where statvfs can stall."""
-    if path.startswith("/run/user/"):
+    if on_gvfs(path):
         return ""
     try:
         st = os.statvfs(path)

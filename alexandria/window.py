@@ -23,6 +23,7 @@ from .model import (
     format_mtime,
     human_size,
     list_dir,
+    local_file,
     sort_entries,
 )
 from .pdf import PdfViewerWindow, is_pdf
@@ -1048,7 +1049,7 @@ class Window(Adw.ApplicationWindow):
             self._launch(h.path, ask=True)
 
     def _launch(self, path, ask):
-        launcher = Gtk.FileLauncher.new(Gio.File.new_for_path(path))
+        launcher = Gtk.FileLauncher.new(local_file(path))
         launcher.set_always_ask(ask)
 
         def done(l, res):

@@ -161,3 +161,14 @@ def collapse_home(path):
     if path.startswith(home + os.sep):
         return "~" + path[len(home):]
     return path
+
+
+def on_gvfs(path):
+    """True for gvfs FUSE paths (network shares, phones), where reads can be slow."""
+    return path.startswith("/run/user/") and "/gvfs/" in path
+
+
+def local_file(path):
+    """A native GFile for path. Gio.File.new_for_path maps gvfs FUSE paths back to
+    smb://, mtp:// and so on, which the OpenURI portal can't open."""
+    return Gio.Vfs.get_local().get_file_for_path(path)

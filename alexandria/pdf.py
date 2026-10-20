@@ -20,6 +20,8 @@ except (ImportError, ValueError):
 
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk, Pango
 
+from .model import local_file
+
 
 def is_pdf(path, mime=None):
     if mime == "application/pdf":
@@ -358,5 +360,5 @@ class PdfViewerWindow(Adw.Window):
             self.page_card.set_size_request(req_w, req_h)
 
     def open_external(self):
-        launcher = Gtk.FileLauncher.new(Gio.File.new_for_path(self.path))
+        launcher = Gtk.FileLauncher.new(local_file(self.path))
         launcher.launch(self, None, None)
