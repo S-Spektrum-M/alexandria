@@ -31,6 +31,7 @@ KEYMAP = [
     (["gd"], "goto", ("~/Downloads",), "Go to ~/Downloads", "Goto"),
     (["gt"], "goto", ("/tmp",), "Go to /tmp", "Goto"),
     (["g/"], "goto", ("/",), "Go to /", "Goto"),
+    (["gG"], "git_root", (), "Go to git root", "Goto"),
     (["g<Space>"], "cd_prompt", (), "Jump to a path", "Goto"),
     (["z"], "zoxide", (), "Jump with zoxide", "Goto"),
     (["gm"], "drives", (), "Drives and mounts", "Goto"),

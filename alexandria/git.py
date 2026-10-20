@@ -37,7 +37,11 @@ _CONFLICTS = {"DD", "AU", "UD", "UA", "DU", "AA", "UU"}
 
 def find_root(path):
     """The work tree containing path, or None. Lexical walk, no subprocess."""
-    p = path
+    p = os.path.abspath(path)
+    try:
+        dev = os.stat(p).st_dev
+    except OSError:
+        return None
     while True:
         if os.path.basename(p) == ".git":
             return None
@@ -45,6 +49,11 @@ def find_root(path):
             return p
         up = os.path.dirname(p)
         if up == p:
+            return None
+        try:
+            if os.stat(up).st_dev != dev:
+                return None
+        except OSError:
             return None
         p = up
 

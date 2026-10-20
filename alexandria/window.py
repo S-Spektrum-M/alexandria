@@ -1109,6 +1109,13 @@ class Window(Adw.ApplicationWindow):
     def act_goto(self, path):
         self.cd(path)
 
+    def act_git_root(self):
+        root = find_root(self.tab.cwd)
+        if root:
+            self.cd(root)
+        else:
+            self.message("Not in a git repository", error=True)
+
     def act_cd_prompt(self):
         start = collapse_home(self.tab.cwd).rstrip("/") + "/"
 
