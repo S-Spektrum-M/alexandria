@@ -154,7 +154,7 @@ pop up a which-key hint.
 | `;` `Q` | shell command in cwd (selection passed as `$@`, output in preview) · dismiss / kill |
 | `T` | open a terminal here (`$ALEXANDRIA_TERMINAL`, default `alacritty`) |
 | `cc` `cd` `cf` `cn` | copy path / dir / filename / name without ext |
-| `/` `n` `N` · `?` · `f` | find in folder (smart-case) · search subfolders · live filter |
+| `/` `n` `N` · `?` · `s` · `f` | find in folder (smart-case) · search subfolders by name · search file contents (ripgrep) · live filter |
 | `,n ,m ,s ,e` (uppercase = reverse) · `,d` | sort by name/mtime/size/ext · dirs first |
 | `.` `R` `=` | hidden files, refresh, git diff in preview |
 | `t` `1-9` `[` `]` `Ctrl-c` | new tab, switch, prev/next, close |
@@ -264,6 +264,11 @@ with their path relative to where you started. `Enter` or `l` jumps to a result'
 the cursor on it, and `H` comes back. `h` or `Esc` leaves search. Yank, cut, trash, rename,
 marks, `f` filtering and `u` all work on results. `.` reruns the search including hidden and
 gitignored files. Results stop at 5,000.
+
+`s` searches file contents below the current folder with [ripgrep](https://github.com/BurntSushi/ripgrep)
+(`rg`). Results stream in labelled with `path:line` and selecting a result scrolls the preview
+directly to the matching line. `.` toggles hidden and gitignored files. Falls back to a built-in
+python text walk if `rg` is not installed.
 
 Uses [fd](https://github.com/sharkdp/fd) when installed (`fd` or `fdfind`), which skips
 gitignored files. Without it, a slower built-in walk skips hidden files but not ignored ones.

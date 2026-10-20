@@ -20,7 +20,7 @@ except ImportError:  # highlighting is optional
     get_lexer_for_filename = None
 
 MAX_BYTES = 128 * 1024
-MAX_LINES = 600
+MAX_LINES = 2500
 IMAGE_MAX = 1600
 # Images and PDFs bigger than this aren't rendered off network shares: poppler
 # reads most of a PDF to show page one, which takes ~20 s for 40 MB over smb.
@@ -510,7 +510,7 @@ class Preview(Gtk.Stack):
             self.set_visible_child_name("image")
         elif kind == "text":
             _, text, spans = result
-            self._set_text(text, spans)
+            self._set_text(text, spans, scroll_to_line=getattr(entry, "match_line", None))
             self._set_diff(diff)
             self.set_visible_child_name("text")
         elif kind == "pdf":
@@ -575,10 +575,23 @@ class Preview(Gtk.Stack):
         if self.on_open_pdf and self.current_pdf_entry:
             self.on_open_pdf(self.current_pdf_entry.path, self.current_pdf_page)
 
-    def _set_text(self, text, spans):
-        self.text_view.set_buffer(self._buffer(text, spans))
-        self.text_scroll.get_vadjustment().set_value(0)
+    def _set_text(self, text, spans, scroll_to_line=None):
+        buf = self._buffer(text, spans)
+        self.text_view.set_buffer(buf)
         self.text_scroll.get_hadjustment().set_value(0)
+        if scroll_to_line and scroll_to_line > 0:
+            ok, it = buf.get_iter_at_line(max(0, scroll_to_line - 1))
+            buf.place_cursor(it)
+            mark = buf.create_mark(None, it, False)
+            self.text_view.scroll_to_mark(mark, 0.0, True, 0.0, 0.25)
+
+            def do_scroll():
+                self.text_view.scroll_to_mark(mark, 0.0, True, 0.0, 0.25)
+                return False
+
+            GLib.idle_add(do_scroll)
+        else:
+            self.text_scroll.get_vadjustment().set_value(0)
 
     def _set_diff(self, diff):
         if not diff:

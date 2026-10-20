@@ -72,9 +72,10 @@ class Tab:
 
 
 class SearchState:
-    def __init__(self, root, query=""):
+    def __init__(self, root, query="", mode="name"):
         self.root = root
         self.query = query
+        self.mode = mode  # "name" or "content"
         self.results = []  # every result so far, before the filter
         self.job = None
         self.running = False
@@ -487,7 +488,7 @@ class Window(Adw.ApplicationWindow):
     def _visible(self, entries):
         """Apply the live filter and the picker's file type filter."""
         if self.tab.filter:
-            entries = [e for e in entries if smart_match(self.tab.filter, e.name)]
+            entries = [e for e in entries if smart_match(self.tab.filter, e.label if self.tab.search else e.name)]
         if self.type_filter_on:
             entries = [e for e in entries if e.is_dir or self.picker.matches(e.name)]
         return entries
@@ -653,6 +654,7 @@ class Window(Adw.ApplicationWindow):
     def _update_status(self):
         visual = self.visual_anchor is not None
         self.mode_label.set_text("VISUAL" if visual else "TRASH" if self._in_trash()
+                                 else "RIPGREP" if (self.tab.search and self.tab.search.mode == "content")
                                  else "SEARCH" if self.tab.search else "NORMAL")
         if visual:
             self.mode_label.add_css_class("visual")
@@ -677,7 +679,8 @@ class Window(Adw.ApplicationWindow):
             right.append("r restore · d delete · E empty")
         elif tab.search:
             state = tab.search
-            text = f"search: {state.query}" if state.query else "search"
+            prefix = "rg" if state.mode == "content" else "search"
+            text = f"{prefix}: {state.query}" if state.query else prefix
             if state.running:
                 text += " …"
             elif state.truncated:
@@ -1845,9 +1848,11 @@ class Window(Adw.ApplicationWindow):
             tab.search = None
             self.listed_dir = None
         state = tab.search
-        fresh = state is None
+        fresh = state is None or state.mode != "name"
         if fresh:
-            state = tab.search = SearchState(tab.cwd)
+            if state:
+                state.stop()
+            state = tab.search = SearchState(tab.cwd, mode="name")
             self._show_search()
         original = initial_query or state.query
 
@@ -1884,6 +1889,53 @@ class Window(Adw.ApplicationWindow):
         if initial_query:
             self._run_search(initial_query)
 
+    def act_search_content(self, initial_query=""):
+        tab = self.tab
+        if self._in_trash():
+            tab.search = None
+            self.listed_dir = None
+        state = tab.search
+        fresh = state is None or state.mode != "content"
+        if fresh:
+            if state:
+                state.stop()
+            state = tab.search = SearchState(tab.cwd, mode="content")
+            self._show_search()
+        original = initial_query or state.query
+
+        def change(q):
+            if self.search_source:
+                GLib.source_remove(self.search_source)
+            self.search_source = GLib.timeout_add(150, run, q)
+
+        def run(q):
+            self.search_source = 0
+            if tab.search is state:
+                self._run_search(q)
+            return False
+
+        def submit(q):
+            if self.search_source:  # submitted before the debounce fired
+                GLib.source_remove(self.search_source)
+                run(q)
+            if not q.strip() and tab.search is state:
+                self._end_search()
+
+        def cancel():
+            if self.search_source:
+                GLib.source_remove(self.search_source)
+                self.search_source = 0
+            if tab.search is not state:
+                return
+            if fresh:
+                self._end_search()
+            elif state.query != original:
+                self._run_search(original)
+
+        self.prompt("Ripgrep", original, on_submit=submit, on_change=change, on_cancel=cancel)
+        if initial_query:
+            self._run_search(initial_query)
+
     def _run_search(self, query):
         state = self.tab.search
         state.stop()
@@ -1893,9 +1945,13 @@ class Window(Adw.ApplicationWindow):
         state.truncated = False
         if query:
             state.running = True
-            dirs_only = bool(self.picker and self.picker.wants_dir)
-            state.job = search.Search(state.root, query, self.show_hidden, dirs_only,
-                                      self._search_batch, self._search_done).start()
+            if state.mode == "content":
+                state.job = search.ContentSearch(state.root, query, self.show_hidden,
+                                                 self._search_batch, self._search_done).start()
+            else:
+                dirs_only = bool(self.picker and self.picker.wants_dir)
+                state.job = search.Search(state.root, query, self.show_hidden, dirs_only,
+                                          self._search_batch, self._search_done).start()
         self._show_search()
 
     def _show_search(self):
@@ -1919,7 +1975,7 @@ class Window(Adw.ApplicationWindow):
         if state.error:
             return state.error
         if not state.query:
-            return "type to search below this folder"
+            return "type to search file contents" if state.mode == "content" else "type to search below this folder"
         return "searching…" if state.running else "no results"
 
     def _search_state(self, job):

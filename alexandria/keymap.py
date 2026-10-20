@@ -66,6 +66,7 @@ KEYMAP = [
     # Find
     (["/"], "find", (), "Find", "Find & filter"),
     (["?"], "search", (), "Search subfolders by name", "Find & filter"),
+    (["s", "S"], "search_content", (), "Search file contents (ripgrep)", "Find & filter"),
     (["n"], "find_next", (1,), "Next match", "Find & filter"),
     (["N"], "find_next", (-1,), "Previous match", "Find & filter"),
     (["f"], "filter", (), "Filter", "Find & filter"),
