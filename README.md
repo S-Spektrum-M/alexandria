@@ -150,7 +150,8 @@ pop up a which-key hint.
 | `gT` · in the trash: `r` `d`/`D` `E` | open the trash · restore, delete permanently (confirm), empty trash (confirm) |
 | `a` `r` | create (`name/` makes a dir, nested paths ok), rename (several selected: bulk rename in `$EDITOR`) |
 | `o`/`Enter` `O` | open, open with… |
-| `V` | open in built-in PDF viewer |
+| `V` | open the PDF in [Pergamon](../pergamon) at the page the preview is on (the built-in viewer if Pergamon isn't installed) |
+| `I` | view this listing's images in [Pharos](../pharos); its marks come back as the selection (`Q` in Pharos leaves it alone) |
 | `;` `Q` | shell command in cwd (selection passed as `$@`, output in preview) · dismiss / kill |
 | `T` | open a terminal here (`$ALEXANDRIA_TERMINAL`, default `alacritty`) |
 | `cc` `cd` `cf` `cn` | copy path / dir / filename / name without ext |
@@ -297,7 +298,8 @@ alexandria/
   keymap.py    keybinding table (edit this to rebind)
   column.py    ListView-based file column
   preview.py   text (highlighted) / image / archive / PDF / dir / info preview
-  pdf.py       PDF rendering (Poppler / pdftoppm) and standalone PDF viewer window
+  pdf.py       PDF rendering (Poppler / pdftoppm) and the fallback PDF viewer window
+  imageview.py the Pharos hand-off: image list and marks files
   model.py     listing, natural sort, Entry object
   git.py       background `git status`, per-repo cache, status lookup
   search.py    recursive name search (fd or a built-in walk)

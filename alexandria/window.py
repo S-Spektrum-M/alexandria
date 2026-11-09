@@ -26,6 +26,7 @@ from .model import (
     local_file,
     sort_entries,
 )
+from . import imageview
 from .pdf import PdfViewerWindow, is_pdf
 from .preview import Preview
 from .search import smart_match, sort_results
@@ -1083,7 +1084,76 @@ class Window(Adw.ApplicationWindow):
         )
         self.open_pdf_viewer(h.path, page)
 
+    def act_view_images(self):
+        """Show this listing's images in Pharos; its marks come back as the selection."""
+        shown = imageview.image_paths(self.entries)
+        if not shown:
+            self.message("No images here", error=True)
+            return
+        if not shutil.which("pharos"):
+            h = self.hovered()
+            self.message("Pharos isn't installed (pharos/data/install.sh)", error=True)
+            if h and h.path in shown:
+                self._launch(h.path, ask=False)
+            return
+        h = self.hovered()
+        start = h.path if h and h.path in shown else shown[0]
+        tab = self.tab
+        before = set(tab.marks)
+        try:
+            fd, listing = tempfile.mkstemp(prefix="alexandria-pharos-list-")
+            os.close(fd)
+            fd, marks = tempfile.mkstemp(prefix="alexandria-pharos-marks-")
+            os.close(fd)
+            imageview.write_paths(listing, shown)
+            imageview.write_paths(marks, [p for p in shown if p in before])
+            proc = Gio.Subprocess.new(
+                ["pharos", "-0", "--files-from", listing, "--start", start, "--marks-file", marks],
+                Gio.SubprocessFlags.NONE)
+        except (OSError, GLib.Error) as e:
+            self.message(f"Can't start Pharos: {getattr(e, 'message', None) or e}", error=True)
+            return
+
+        def done(proc, result):
+            try:
+                proc.wait_finish(result)
+                ok = proc.get_if_exited() and proc.get_exit_status() == 0
+                returned = imageview.read_paths(marks) if ok else None
+            except (OSError, GLib.Error) as e:
+                self.message(f"Pharos: {getattr(e, 'message', None) or e}", error=True)
+                returned = None
+            finally:
+                for p in (listing, marks):
+                    try:
+                        os.unlink(p)
+                    except OSError:
+                        pass
+            if returned is None:
+                return  # Q (cancel), a crash, or an error: the selection stays as it was
+            # The marks are absolute paths, so they apply even if the tab has
+            # moved on; they go to the tab Pharos was opened from.
+            tab.marks.clear()
+            tab.marks.update(imageview.merged_marks(before, shown, returned))
+            if tab is self.tab:
+                self._sync_flags()
+                self._update_status()
+            n = len(set(returned) & set(shown))
+            self.message(f"{n} image{'s' * (n != 1)} selected in Pharos")
+
+        proc.wait_async(None, done)
+        self.message(f"Viewing {len(shown)} image{'s' * (len(shown) != 1)} in Pharos")
+
     def open_pdf_viewer(self, path, page_idx=0):
+        """In Pergamon when it's installed, at the page the preview is on;
+        else in the built-in viewer."""
+        if shutil.which("pergamon"):
+            try:
+                Gio.Subprocess.new(["pergamon", "-P", str(page_idx + 1), path], Gio.SubprocessFlags.NONE)
+            except GLib.Error as e:
+                self.message(f"Can't start Pergamon: {e.message}", error=True)
+            else:
+                self.message(f"Opening {os.path.basename(path)} in Pergamon")
+            return
         try:
             viewer = PdfViewerWindow(self, path, initial_page=page_idx)
             viewer.present()

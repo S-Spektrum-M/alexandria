@@ -62,7 +62,8 @@ KEYMAP = [
     (["cd"], "copy_path", ("dir",), "Copy directory path", "Operations"),
     (["cf"], "copy_path", ("name",), "Copy filename", "Operations"),
     (["cn"], "copy_path", ("stem",), "Copy filename without extension", "Operations"),
-    (["V"], "view_pdf", (), "Open in PDF viewer", "Operations"),
+    (["V"], "view_pdf", (), "Open in Pergamon at the previewed page", "Operations"),
+    (["I"], "view_images", (), "View images in Pharos (marks come back as the selection)", "Operations"),
     # Find
     (["/"], "find", (), "Find", "Find & filter"),
     (["?"], "search", (), "Search subfolders by name", "Find & filter"),
