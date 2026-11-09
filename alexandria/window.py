@@ -31,6 +31,15 @@ from .pdf import PdfViewerWindow, is_pdf
 from .preview import Preview
 from .search import smart_match, sort_results
 
+TYPE_FILTER_SHOWN = 4  # globs listed in the status bar before "+N more"
+
+
+def describe_globs(globs, limit=TYPE_FILTER_SHOWN):
+    """Space-joined globs, cut to the first few so the status bar stays narrow."""
+    if len(globs) <= limit:
+        return " ".join(globs)
+    return " ".join(globs[:limit]) + f" +{len(globs) - limit}"
+
 SPECIAL_KEYS = {
     "Return": "<Enter>", "KP_Enter": "<Enter>", "Escape": "<Esc>",
     "BackSpace": "<BackSpace>", "Tab": "<Tab>", "ISO_Left_Tab": "<S-Tab>",
@@ -694,7 +703,7 @@ class Window(Adw.ApplicationWindow):
         if tab.filter:
             right.append(f"filter: {tab.filter}")
         if self.picker and self.picker.filters:
-            right.append("type: " + (" ".join(self.picker.filters) if self.type_filter_on else "all"))
+            right.append("type: " + (describe_globs(self.picker.filters) if self.type_filter_on else "all"))
         if self.show_hidden:
             right.append("hidden")
         status = self.git.get(self.git_root) if self.listed_dir else None
