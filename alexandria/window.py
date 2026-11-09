@@ -276,11 +276,12 @@ class Window(Adw.ApplicationWindow):
         status.add_css_class("alex-status")
         self.mode_label = Gtk.Label(label="NORMAL")
         self.mode_label.add_css_class("mode")
-        self.info_label = Gtk.Label(xalign=0)
+        self.info_label = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
         self.info_label.add_css_class("info")
         self.msg_label = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
         self.msg_label.add_css_class("msg")
-        self.right_label = Gtk.Label(xalign=1)
+        # trims from the start, keeping the position counter at the end in view
+        self.right_label = Gtk.Label(xalign=1, ellipsize=Pango.EllipsizeMode.START)
         self.right_label.add_css_class("info")
         for w in (self.mode_label, self.info_label, self.msg_label, self.right_label):
             status.append(w)
