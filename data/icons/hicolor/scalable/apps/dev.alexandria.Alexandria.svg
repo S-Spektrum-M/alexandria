@@ -15,13 +15,16 @@
       M64.6 45 L72 68 H57 Z"/>
   </defs>
 
-  <!-- diamond -->
-  <path d="M64 5 L123 64 L64 123 L5 64 Z" fill="url(#gem)" stroke="#0b3a1a" stroke-width="4" stroke-linejoin="round"/>
-  <path d="M64 13 L115 64 L64 115 L13 64 Z" fill="none" stroke="#ffffff" stroke-opacity="0.28" stroke-width="2" stroke-linejoin="round"/>
-  <!-- three Miller columns, faint, inside the gem -->
+  <!-- folder: back with its tab, then the front flap -->
+  <path d="M6 30 Q6 24 12 24 H44 Q48 24 51 28 L56 34 H116 Q122 34 122 40 V104 Q122 110 116 110 H12 Q6 110 6 104 Z"
+        fill="#146b31" stroke="#0b3a1a" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M6 50 Q6 44 12 44 H116 Q122 44 122 50 V104 Q122 110 116 110 H12 Q6 110 6 104 Z"
+        fill="url(#gem)" stroke="#0b3a1a" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M12 50 H116 V104 H12 Z" fill="none" stroke="#ffffff" stroke-opacity="0.28" stroke-width="2" stroke-linejoin="round"/>
+  <!-- three Miller columns, faint, inside the folder -->
   <g fill="#ffffff" fill-opacity="0.10">
-    <path d="M30 64 L44 50 V78 Z"/>
-    <path d="M84 50 L98 64 L84 78 Z"/>
+    <rect x="16" y="56" width="10" height="44" rx="2"/>
+    <rect x="102" y="56" width="10" height="44" rx="2"/>
   </g>
 
   <!-- the A, leaning like vim's V -->
