@@ -44,7 +44,10 @@ class EntryRow(Gtk.Box):
         self.entry = entry
         self.icon.set_from_gicon(icon_for(entry))
         self.name.set_text(entry.label + ("/" if entry.is_dir else ""))
-        self.size.set_text("" if entry.is_dir else human_size(entry.size))
+        if entry.is_dir:
+            self.size.set_text("" if entry.tree_size is None else human_size(entry.tree_size))
+        else:
+            self.size.set_text(human_size(entry.size))
         for cls, on in (
             ("dir", entry.is_dir),
             ("exec", entry.is_exec),

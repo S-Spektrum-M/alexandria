@@ -26,6 +26,9 @@ class Entry(GObject.Object):
         self.is_dir = stat.S_ISDIR(st.st_mode)
         self.mode = st.st_mode
         self.size = st.st_size
+        # a directory's total and file count from the last dirsize scan
+        self.tree_size = None
+        self.tree_files = None
         self.mtime = st.st_mtime
         self.hidden = name.startswith(".")
         self.is_exec = (not self.is_dir) and bool(st.st_mode & 0o111)
@@ -43,6 +46,11 @@ class Entry(GObject.Object):
         except OSError:
             st = None
         return cls(path, os.path.basename(path) or path, st, lst)
+
+    @property
+    def sort_size(self):
+        """Folders sort by their scanned total when there is one."""
+        return self.size if self.tree_size is None else self.tree_size
 
     @property
     def link_target(self):
@@ -103,7 +111,7 @@ def sort_entries(entries, by="natural", reverse=False, dirs_first=True):
     if by == "mtime":
         key = lambda e: (e.mtime, natural_key(e.name))
     elif by == "size":
-        key = lambda e: (e.size, natural_key(e.name))
+        key = lambda e: (e.sort_size, natural_key(e.name))
     elif by == "ext":
         key = lambda e: (e.ext, natural_key(e.name))
     else:

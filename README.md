@@ -147,6 +147,7 @@ pop up a which-key hint.
 | `y` `x` `p` `P` `Y` | yank, cut, paste, paste-overwrite, cancel yank |
 | `d` `D` | trash, delete permanently (confirm) |
 | `u` | undo the last copy, move, trash, rename or create |
+| `gu` · in it: `R` | largest folders below here, from the last [folder size scan](#folder-sizes) · rescan now |
 | `gT` · in the trash: `r` `d`/`D` `E` | open the trash · restore, delete permanently (confirm), empty trash (confirm) |
 | `a` `r` | create (`name/` makes a dir, nested paths ok), rename (several selected: bulk rename in `$EDITOR`) |
 | `o`/`Enter` `O` | open, open with… |
@@ -276,6 +277,43 @@ gitignored files. Without it, a slower built-in walk skips hidden files but not 
 In picker mode, `Enter` on a result picks it, folder pickers only list folders, and save mode
 saves next to the chosen result.
 
+## Folder sizes
+
+Folders show their total size, and `,s` sorts them by it, from a scan that runs in the
+background on a schedule (walking a whole home folder is too slow to do on every listing).
+The status bar shows the hovered folder's size, file count and how old the scan is.
+
+```sh
+data/dirsize/install.sh                    # weekly, Sunday 02:00 (systemd user timer)
+data/dirsize/install.sh --at 'Sat 03:30'   # any OnCalendar= spec; 'daily', '*-*-01 02:00'…
+data/dirsize/install.sh --uninstall
+```
+
+The timer is `Persistent`, so a scan missed while the machine was off or asleep runs soon after
+it's next up. Scans run at idle CPU and IO priority. `systemctl --user start alexandria-dirsize`
+scans now; logs are in `journalctl --user -u alexandria-dirsize`.
+
+`gu` lists the 200 largest folders below the current one, biggest first, hidden ones
+included. `l`/`Enter` goes into a folder, `h`/`gu`/`Esc` leaves, and the usual operations
+(`d`, `y`, `f`…) work on the rows. `R` rescans right away, at low priority, and reloads when
+it's done. Without the timer, that's also how to get the first scan.
+
+Sizes are disk usage, like `du`: allocated blocks, hard-linked files counted once, symlinks not
+followed, other filesystems (including btrfs subvolumes) not entered. They're as of the last
+scan, so they don't include changes since. The cache is `~/.cache/alexandria/dirsizes.db`
+(about 12 MB for 200k folders). From the shell:
+
+```sh
+python3 -m alexandria.dirsize scan         # or `alexandria-dirsize` once pip-installed
+python3 -m alexandria.dirsize top ~ -n 30  # largest folders from the last scan
+```
+
+The roots (default `~`) and folders to skip go in the [config](#config):
+
+```json
+{"dirsize": {"roots": ["~", "/srv"], "exclude": ["~/VMs"]}}
+```
+
 ## Git status
 
 Inside a git work tree, each row gets a status letter: `M` modified, `A` added, `R` renamed,
@@ -303,6 +341,7 @@ alexandria/
   model.py     listing, natural sort, Entry object
   git.py       background `git status`, per-repo cache, status lookup
   search.py    recursive name search (fd or a built-in walk)
+  dirsize.py   scheduled folder size scan, its SQLite cache and queries
   undo.py      undo journal: recorded steps and their inverses
   fileops.py   copy/move/trash/delete/create/rename
   style.css

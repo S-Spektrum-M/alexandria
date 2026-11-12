@@ -4,6 +4,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -11,7 +12,7 @@ import time
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from . import clipboard as file_clipboard
-from . import config, drives, fileops, search, undo
+from . import config, dirsize, drives, fileops, search, undo
 from .column import FileColumn
 from .git import GitTracker, find_root
 from .keymap import KEYMAP, KeyTrie, picker_keymap, pretty_seq, with_overrides
@@ -104,6 +105,26 @@ class TrashState(SearchState):
     labelled with where they came from."""
 
 
+class LargestState(SearchState):
+    """The largest folders below `root` from the last dirsize scan, biggest
+    first, labelled with their path relative to root."""
+
+    def __init__(self, root):
+        super().__init__(root, mode="largest")
+
+
+def _largest_entries(root):
+    entries = []
+    with dirsize.Sizes() as sizes:
+        for path, size, files in sizes.largest(root):
+            e = Entry.from_path(path)
+            if e and e.is_dir:
+                e.label = os.path.relpath(path, root)
+                e.tree_size, e.tree_files = size, files
+                entries.append(e)
+    return entries
+
+
 def _trash_entries(items):
     entries = []
     for item in items:
@@ -163,6 +184,8 @@ class Window(Adw.ApplicationWindow):
 
         self.git = GitTracker(self._on_git_update)
         self.git_root = None  # work tree of the cwd, for the status bar
+        self.sizes_finished = None  # when the last dirsize scan finished
+        self.dirsize_proc = None
 
         self.volumes = Gio.VolumeMonitor.get()
         self._build_ui()
@@ -375,6 +398,7 @@ class Window(Adw.ApplicationWindow):
 
     def _scan(self, path):
         entries, err = list_dir(path, self.show_hidden)
+        dirsize.annotate(path, entries)
         sort_entries(entries, self.sort_by, self.sort_reverse, self.dirs_first)
         return entries, err
 
@@ -428,13 +452,20 @@ class Window(Adw.ApplicationWindow):
             self.path_label.set_text(collapse_home(cwd))
             GLib.timeout_add(150, self._show_loading, gen)
 
-        in_trash = self._in_trash()
+        view = self.tab.search if isinstance(self.tab.search, (TrashState, LargestState)) else None
 
         def work():
             cur = self._scan(cwd)
             par = self._scan(parent) if parent != cwd else None
-            trash = _trash_entries(fileops.list_trash()) if in_trash else None
-            GLib.idle_add(self._apply_listing, gen, cwd, cur, par, focus, trash)
+            with dirsize.Sizes() as sizes:
+                self.sizes_finished = sizes.finished()
+            if isinstance(view, TrashState):
+                results = _trash_entries(fileops.list_trash())
+            elif isinstance(view, LargestState):
+                results = _largest_entries(view.root)
+            else:
+                results = None
+            GLib.idle_add(self._apply_listing, gen, cwd, cur, par, focus, view, results)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -445,13 +476,13 @@ class Window(Adw.ApplicationWindow):
             self.preview.show_entry(None, self._preview_dir_loader)
         return False
 
-    def _apply_listing(self, gen, cwd, cur, par, focus, trash=None):
+    def _apply_listing(self, gen, cwd, cur, par, focus, view=None, results=None):
         if gen != self.list_gen:
             return False
         self.shown_gen = gen
         tab = self.tab
-        if trash is not None and self._in_trash():
-            tab.search.results = trash
+        if view is not None and tab.search is view:
+            view.results = results
         # Read at apply time so cursor moves made during the listing are kept.
         prev = self.hovered()
         same_dir = self.listed_dir == cwd
@@ -665,6 +696,7 @@ class Window(Adw.ApplicationWindow):
     def _update_status(self):
         visual = self.visual_anchor is not None
         self.mode_label.set_text("VISUAL" if visual else "TRASH" if self._in_trash()
+                                 else "LARGEST" if self._in_largest()
                                  else "RIPGREP" if (self.tab.search and self.tab.search.mode == "content")
                                  else "SEARCH" if self.tab.search else "NORMAL")
         if visual:
@@ -675,6 +707,10 @@ class Window(Adw.ApplicationWindow):
         h = self.hovered()
         if h:
             parts = [format_mode(h.mode), "" if h.is_dir else human_size(h.size), format_mtime(h.mtime)]
+            if h.tree_size is not None:
+                parts[1] = f"{human_size(h.tree_size)} in {h.tree_files:,} files"
+                if self.sizes_finished:
+                    parts[1] += f" (scanned {dirsize.age(self.sizes_finished)})"
             if h.is_link:
                 parts.append(f"→ {h.link_target}")
             item = getattr(h, "trash", None)
@@ -688,6 +724,11 @@ class Window(Adw.ApplicationWindow):
         tab = self.tab
         if self._in_trash():
             right.append("r restore · d delete · E empty")
+        elif self._in_largest():
+            if self.dirsize_proc:
+                right.append("scanning folder sizes …")
+            elif self.sizes_finished:
+                right.append(f"largest · scanned {dirsize.age(self.sizes_finished)}")
         elif tab.search:
             state = tab.search
             prefix = "rg" if state.mode == "content" else "search"
@@ -2052,6 +2093,12 @@ class Window(Adw.ApplicationWindow):
         state = self.tab.search
         if isinstance(state, TrashState):
             return "Trash is empty"
+        if isinstance(state, LargestState):
+            if self.dirsize_proc:
+                return "scanning folder sizes…"
+            if not self.sizes_finished:
+                return "No folder sizes yet: R scans now"
+            return "No scanned folders below here (R rescans)"
         if state.error:
             return state.error
         if not state.query:
@@ -2123,10 +2170,14 @@ class Window(Adw.ApplicationWindow):
             else:
                 self._launch(entry.path, ask=False)
             return
+        largest = self._in_largest()
         self.tab.search.stop()
         self.tab.search = None
         self.listed_dir = None
-        self.cd(os.path.dirname(entry.path), focus=entry.name)
+        if largest:
+            self.cd(entry.path)  # into the folder, to see what's taking the space
+        else:
+            self.cd(os.path.dirname(entry.path), focus=entry.name)
 
     def act_filter(self):
         tab = self.tab
@@ -2175,8 +2226,69 @@ class Window(Adw.ApplicationWindow):
         self.message("Showing git diffs" if self.preview.show_diff else "Hiding git diffs")
 
     def act_refresh(self):
+        if self._in_largest():
+            self._rescan_sizes()
+            return
         self.reload()
         self.message("Refreshed")
+
+    # folder sizes
+
+    def _in_largest(self):
+        return isinstance(self.tab.search, LargestState)
+
+    def act_largest(self):
+        tab = self.tab
+        if self._in_largest():
+            self._end_search()
+            return
+        if tab.search:
+            tab.search.stop()
+        tab.search = LargestState(tab.cwd)
+        self.listed_dir = None
+        self.visual_anchor = None
+        self.reload()
+        self.message("Largest folders below here, from the last scan · l enter · R rescan · h leave",
+                     timeout=8)
+
+    def _rescan_sizes(self):
+        """Run `alexandria.dirsize scan` at low priority, then reload."""
+        if self.dirsize_proc:
+            self.message("Already scanning folder sizes")
+            return
+        argv = [sys.executable, "-m", "alexandria.dirsize", "scan", "-q"]
+        if shutil.which("ionice"):
+            argv = ["ionice", "-c", "3"] + argv
+        if shutil.which("nice"):
+            argv = ["nice", "-n", "19"] + argv
+        launcher = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.STDERR_PIPE)
+        package_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        launcher.setenv("PYTHONPATH", os.pathsep.join(
+            p for p in (package_root, os.environ.get("PYTHONPATH")) if p), True)
+        try:
+            proc = launcher.spawnv(argv)
+        except GLib.Error as e:
+            self.message(f"Can't scan folder sizes: {e.message}", error=True)
+            return
+        self.dirsize_proc = proc
+        started = time.monotonic()
+
+        def done(proc, result):
+            try:
+                _, _, err = proc.communicate_utf8_finish(result)
+                ok = proc.get_if_exited() and proc.get_exit_status() == 0
+            except GLib.Error as e:
+                ok, err = False, e.message
+            self.dirsize_proc = None
+            if ok:
+                self.message(f"Scanned folder sizes in {time.monotonic() - started:.0f}s")
+            else:
+                self.message(f"Folder size scan failed: {(err or '').strip()}", error=True)
+            self.reload()
+
+        proc.communicate_utf8_async(None, None, done)
+        self.message("Scanning folder sizes in the background…")
+        self.reload()
 
     # tabs
 

@@ -37,6 +37,7 @@ KEYMAP = [
     (["gm"], "drives", (), "Drives and mounts", "Goto"),
     (["gs"], "connect_server", (), "Connect to server", "Goto"),
     (["gT"], "trash_view", (), "Trash (r restore, d delete)", "Goto"),
+    (["gu"], "largest", (), "Largest folders (R rescans)", "Goto"),
     # Selection
     (["<Space>"], "toggle_mark", (), "Toggle selection", "Selection"),
     (["v"], "visual", (), "Visual mode", "Selection"),

@@ -14,6 +14,7 @@ optional-dependencies = { highlight = ["pygments"], pdf = ["pypdf"] }
 alexandria = "alexandria.app:main"
 alexandria-portal = "alexandria.portal:main"
 alexandria-filemanager1 = "alexandria.filemanager1:main"
+alexandria-dirsize = "alexandria.dirsize:main"
 
 [tool.setuptools]
 packages = ["alexandria"]
