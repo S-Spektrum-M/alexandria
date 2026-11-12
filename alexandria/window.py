@@ -106,8 +106,10 @@ class TrashState(SearchState):
 
 
 class LargestState(SearchState):
-    """The largest folders below `root` from the last dirsize scan, biggest
-    first, labelled with their path relative to root."""
+    """The largest folders below `root` from the last dirsize scan, ranked
+    (and sized) by the files directly inside them, so a parent doesn't
+    outrank the subfolder actually holding the data. Rows are labelled with
+    their path relative to root."""
 
     def __init__(self, root):
         super().__init__(root, mode="largest")
@@ -116,7 +118,7 @@ class LargestState(SearchState):
 def _largest_entries(root):
     entries = []
     with dirsize.Sizes() as sizes:
-        for path, size, files in sizes.largest(root):
+        for path, size, files in sizes.largest(root, own=True):
             e = Entry.from_path(path)
             if e and e.is_dir:
                 e.label = os.path.relpath(path, root)
@@ -2248,7 +2250,7 @@ class Window(Adw.ApplicationWindow):
         self.listed_dir = None
         self.visual_anchor = None
         self.reload()
-        self.message("Largest folders below here, from the last scan · l enter · R rescan · h leave",
+        self.message("Folders holding the most data directly inside them · l enter · R rescan · h leave",
                      timeout=8)
 
     def _rescan_sizes(self):

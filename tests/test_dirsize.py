@@ -73,6 +73,19 @@ class DirSizeTests(unittest.TestCase):
             above = [p for p, _, _ in sizes.largest(self.tmp.name, limit=1)]
             self.assertEqual(above, [str(self.root)])
 
+    def test_largest_by_own_files(self):
+        self.scan()
+        with dirsize.Sizes(self.db) as sizes:
+            ranked = sizes.largest(str(self.root), own=True)
+            names = [os.path.relpath(p, self.root) for p, _, _ in ranked]
+            # c holds nothing itself, so its subfolder comes first and it drops down
+            self.assertEqual(names[:3], ["c/skip", "a", "a/deep"])
+            self.assertLess(names.index("a"), names.index("c"))
+            _, own, own_files = ranked[1]
+            total, _ = sizes.get(str(self.root / "a"))
+            self.assertEqual(own_files, 1)
+            self.assertEqual(own, total - sizes.get(str(self.root / "a/deep"))[0])
+
     def test_exclude(self):
         self.scan(exclude={str(self.root / "c/skip")})
         with dirsize.Sizes(self.db) as sizes:
@@ -124,7 +137,7 @@ class DirSizeTests(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         lines = out.stdout.splitlines()
         self.assertEqual(len(lines), 3)
-        self.assertTrue(lines[1].endswith("/c"))
+        self.assertTrue(lines[1].endswith("/c/skip"))
 
 
 if __name__ == "__main__":

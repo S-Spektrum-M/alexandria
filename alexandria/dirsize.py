@@ -63,8 +63,8 @@ def _inside(path, root):
 
 
 def walk(root, exclude=(), ids=None, on_dir=None):
-    """Yield (id, parent id, path, last, size, apparent, files) for every
-    directory below and including root, children before their parent.
+    """Yield (id, parent id, path, last, size, apparent, files, own, own_files)
+    for every directory below and including root, children before their parent.
 
     ids are handed out in pre-order (from `ids`, an iterator of ints), so a
     directory's descendants are exactly the ids after its own up to `last`.
@@ -72,7 +72,8 @@ def walk(root, exclude=(), ids=None, on_dir=None):
     apparent the sum of st_size; both count the directories themselves.
     files counts non-directories. Symlinks aren't followed, other
     filesystems aren't entered, and a file with several hard links is
-    counted once. Unreadable directories count as their own size.
+    counted once. Unreadable directories count as their own size. own and
+    own_files are size and files without the subdirectories.
     """
     ids = ids or itertools.count(1)
     try:
@@ -85,7 +86,7 @@ def walk(root, exclude=(), ids=None, on_dir=None):
     seen = set()  # (dev, ino) of hard-linked files already counted
 
     def open_dir(path, st, parent):
-        """A frame: [id, parent id, path, subdirs to visit, size, apparent, files]."""
+        """A frame: [id, parent id, path, subdirs to visit, size, apparent, files, own, own_files]."""
         size, apparent, files, subdirs = st.st_blocks * 512, st.st_size, 0, []
         try:
             with os.scandir(path) as it:
@@ -110,7 +111,7 @@ def walk(root, exclude=(), ids=None, on_dir=None):
             pass
         if on_dir:
             on_dir(path)
-        return [next(ids), parent, path, subdirs, size, apparent, files]
+        return [next(ids), parent, path, subdirs, size, apparent, files, size, files]
 
     stack = [open_dir(root, st, 0)]
     last = stack[0][0]
@@ -121,8 +122,8 @@ def walk(root, exclude=(), ids=None, on_dir=None):
             last = stack[-1][0]
             continue
         stack.pop()
-        id_, parent, path, _, size, apparent, files = frame
-        yield id_, parent, path, last, size, apparent, files
+        id_, parent, path, _, size, apparent, files, own, own_files = frame
+        yield id_, parent, path, last, size, apparent, files, own, own_files
         if stack:
             up = stack[-1]
             up[4] += size
@@ -141,7 +142,9 @@ CREATE TABLE dirs (
     last INTEGER NOT NULL,
     size INTEGER NOT NULL,
     apparent INTEGER NOT NULL,
-    files INTEGER NOT NULL
+    files INTEGER NOT NULL,
+    own INTEGER NOT NULL,
+    own_files INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX dirs_child ON dirs (parent, name);
 CREATE TABLE meta (key TEXT PRIMARY KEY, value) WITHOUT ROWID;
@@ -175,9 +178,10 @@ def scan(roots, exclude=(), db=None, on_dir=None):
             ids = itertools.count(1)
             count = 0
             for root in roots:
-                rows = ((i, parent, path if parent == 0 else os.path.basename(path), last, s, a, f)
-                        for i, parent, path, last, s, a, f in walk(root, exclude, ids, on_dir))
-                count += conn.executemany("INSERT INTO dirs VALUES (?, ?, ?, ?, ?, ?, ?)", rows).rowcount
+                rows = ((i, parent, path if parent == 0 else os.path.basename(path), *rest)
+                        for i, parent, path, *rest in walk(root, exclude, ids, on_dir))
+                count += conn.executemany("INSERT INTO dirs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                          rows).rowcount
             conn.executemany("INSERT INTO meta VALUES (?, ?)", [
                 ("started", started), ("finished", time.time()), ("roots", "\n".join(roots)),
             ])
@@ -257,10 +261,13 @@ class Sizes:
         return {os.path.join(path, name): (s, f) for name, s, f in
                 self._query("SELECT name, size, files FROM dirs WHERE parent = ?", (row[0],))}
 
-    def largest(self, under, limit=LIMIT):
+    def largest(self, under, limit=LIMIT, own=False):
         """[(path, size, files)] for the biggest directories below `under`
         (not `under` itself), largest first. With `under` above the scanned
-        roots, it covers every root inside it."""
+        roots, it covers every root inside it. With own, size and files are
+        only what's directly inside each directory, so a parent doesn't
+        outrank the subdirectory actually holding the data."""
+        cols = "own, own_files" if own else "size, files"
         row = self._row(under)
         if row:
             ranges = [(row[0], row[1])]
@@ -270,8 +277,8 @@ class Sizes:
                       if _inside(root, under)]
         top = []
         for first, last in ranges:
-            top += self._query("SELECT id, size, files FROM dirs WHERE id > ? AND id <= ? "
-                               "ORDER BY size DESC LIMIT ?", (first, last, limit))
+            top += self._query(f"SELECT id, {cols} FROM dirs WHERE id > ? AND id <= ? "
+                               "ORDER BY 2 DESC LIMIT ?", (first, last, limit))
         top.sort(key=lambda r: -r[1])
         return [(self._path(i), s, f) for i, s, f in top[:limit]]
 
@@ -328,6 +335,8 @@ def main(argv=None):
     p_top = sub.add_parser("top", help="print the largest folders from the last scan")
     p_top.add_argument("path", nargs="?", default="~")
     p_top.add_argument("-n", type=int, default=20)
+    p_top.add_argument("--total", action="store_true",
+                       help="rank by total size rather than the files directly inside each folder")
     args = parser.parse_args(argv)
 
     if args.cmd == "scan":
@@ -358,7 +367,7 @@ def main(argv=None):
         total = sizes.get(path)
         head = f"{collapse_home(path)}: {human_size(total[0])}" if total else collapse_home(path)
         print(f"{head} (scanned {age(finished)})")
-        for p, size, files in sizes.largest(path, args.n):
+        for p, size, files in sizes.largest(path, args.n, own=not args.total):
             print(f"{human_size(size):>8}  {files:>9,} files  {collapse_home(p)}")
     return 0
 

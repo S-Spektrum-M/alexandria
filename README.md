@@ -147,7 +147,7 @@ pop up a which-key hint.
 | `y` `x` `p` `P` `Y` | yank, cut, paste, paste-overwrite, cancel yank |
 | `d` `D` | trash, delete permanently (confirm) |
 | `u` | undo the last copy, move, trash, rename or create |
-| `gu` · in it: `R` | largest folders below here, from the last [folder size scan](#folder-sizes) · rescan now |
+| `gu` · in it: `R` | folders below here holding the most data, from the last [folder size scan](#folder-sizes) · rescan now |
 | `gT` · in the trash: `r` `d`/`D` `E` | open the trash · restore, delete permanently (confirm), empty trash (confirm) |
 | `a` `r` | create (`name/` makes a dir, nested paths ok), rename (several selected: bulk rename in `$EDITOR`) |
 | `o`/`Enter` `O` | open, open with… |
@@ -293,8 +293,11 @@ The timer is `Persistent`, so a scan missed while the machine was off or asleep 
 it's next up. Scans run at idle CPU and IO priority. `systemctl --user start alexandria-dirsize`
 scans now; logs are in `journalctl --user -u alexandria-dirsize`.
 
-`gu` lists the 200 largest folders below the current one, biggest first, hidden ones
-included. `l`/`Enter` goes into a folder, `h`/`gu`/`Esc` leaves, and the usual operations
+`gu` lists the 200 folders below the current one holding the most data, biggest first, hidden
+ones included. Folders are ranked and sized by the files directly inside them, not their
+subfolders, so a parent doesn't outrank the folder actually holding the data (`~/.cache` doesn't
+sit above `~/.cache/spotify/Data`). Data spread thinly over many small subfolders (a
+`node_modules`) won't rank high there; browsing with `,S` finds that. `l`/`Enter` goes into a folder, `h`/`gu`/`Esc` leaves, and the usual operations
 (`d`, `y`, `f`…) work on the rows. `R` rescans right away, at low priority, and reloads when
 it's done. Without the timer, that's also how to get the first scan.
 
@@ -305,7 +308,7 @@ scan, so they don't include changes since. The cache is `~/.cache/alexandria/dir
 
 ```sh
 python3 -m alexandria.dirsize scan         # or `alexandria-dirsize` once pip-installed
-python3 -m alexandria.dirsize top ~ -n 30  # largest folders from the last scan
+python3 -m alexandria.dirsize top ~ -n 30  # largest folders from the last scan (--total: by total size)
 ```
 
 The roots (default `~`) and folders to skip go in the [config](#config):
