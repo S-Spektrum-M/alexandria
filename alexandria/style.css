@@ -232,3 +232,26 @@
 .drives-panel .drive .name {
   font-weight: 600;
 }
+
+/* Tailscale panel (ct) */
+.tailscale-panel {
+  min-width: 520px;
+}
+.tailscale-cmd {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--view-bg-color);
+  border: 1px solid var(--border-color);
+}
+.tailscale-cmd .cmd-label {
+  font-family: monospace;
+  font-weight: bold;
+  color: var(--accent-color);
+}
+.tailscale-selection {
+  font-family: monospace;
+  font-weight: 600;
+}
+.tailscale-panel .drive.offline {
+  opacity: 0.65;
+}

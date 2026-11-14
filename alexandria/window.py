@@ -12,7 +12,7 @@ import time
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from . import clipboard as file_clipboard
-from . import config, dirsize, drives, fileops, search, undo
+from . import config, dirsize, drives, fileops, search, tailscale, undo
 from .column import FileColumn
 from .git import GitTracker, find_root
 from .keymap import KEYMAP, KeyTrie, picker_keymap, pretty_seq, with_overrides
@@ -183,6 +183,9 @@ class Window(Adw.ApplicationWindow):
         self.shell_proc = None
         self.shell_gen = 0
         self.shell_killed = False
+        self.tailscale_gen = 0
+        self.tailscale_discovering = False
+        self.closed = False
 
         self.git = GitTracker(self._on_git_update)
         self.git_root = None  # work tree of the cwd, for the status bar
@@ -290,6 +293,8 @@ class Window(Adw.ApplicationWindow):
         overlay.add_overlay(self.help_panel)
         self.drives_panel = drives.DrivesPanel(self.volumes, self._open_drive, self._eject_drive)
         overlay.add_overlay(self.drives_panel)
+        self.tailscale_panel = tailscale.TailscalePanel(self._send_tailscale)
+        overlay.add_overlay(self.tailscale_panel)
         self.whichkey = Gtk.Grid(
             column_spacing=12, row_spacing=2, visible=False,
             halign=Gtk.Align.END, valign=Gtk.Align.END,
@@ -857,6 +862,17 @@ class Window(Adw.ApplicationWindow):
                 self.act_connect_server()
             return True
 
+        if self.tailscale_panel.get_visible():
+            if key in ("<Esc>", "q", "h", "<Left>"):
+                self._cancel_tailscale()
+            elif key in ("j", "<Down>", "<Tab>"):
+                self.tailscale_panel.move(1)
+            elif key in ("k", "<Up>", "<S-Tab>"):
+                self.tailscale_panel.move(-1)
+            elif key in ("<Enter>", "l", "o", "<Right>"):
+                self.tailscale_panel.submit()
+            return True
+
         if key == "<Esc>" and self.keybuf:
             self._reset_keybuf()
             return True
@@ -1331,6 +1347,14 @@ class Window(Adw.ApplicationWindow):
         self._update_status()
 
     def act_escape(self):
+        if getattr(self, "tailscale_discovering", False) or (
+            getattr(self, "tailscale_panel", None) is not None and self.tailscale_panel.get_visible()
+        ):
+            was_discovering = getattr(self, "tailscale_discovering", False)
+            Window._cancel_tailscale(self)
+            if was_discovering:
+                self.message("Cancelled")
+            return
         tab = self.tab
         if self.picker and not (self.visual_anchor is not None or tab.marks or tab.filter
                                 or tab.search or self.find_query):
@@ -1801,6 +1825,73 @@ class Window(Adw.ApplicationWindow):
                         pass
         threading.Thread(target=force_kill, daemon=True).start()
 
+    def _run_shell_process(self, argv, cmd, cwd=None, env=None, done_msg=None, success_output=None):
+        if self.shell_proc is not None and self.shell_proc.poll() is None:
+            self._kill_shell_proc(self.shell_proc)
+            self.shell_proc = None
+
+        self.shell_gen += 1
+        gen = self.shell_gen
+        self.shell_killed = False
+        self.preview.show_shell(cmd)
+        self.message(f"$ {cmd}", timeout=0)
+
+        try:
+            proc = subprocess.Popen(
+                argv, cwd=cwd, env=env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, start_new_session=True,
+            )
+        except OSError as e:
+            msg = str(e)
+            self.preview.append_shell_output(msg + "\n")
+            self.preview.finish_shell(None, error=msg)
+            self.message(msg, error=True)
+            return
+
+        self.shell_proc = proc
+
+        def worker():
+            try:
+                while True:
+                    chunk = os.read(proc.stdout.fileno(), 4096)
+                    if not chunk:
+                        break
+                    text = chunk.decode("utf-8", errors="replace").replace("\r\n", "\n")
+                    GLib.idle_add(on_chunk, gen, text)
+            except OSError:
+                pass
+            finally:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+                rc = proc.wait()
+                GLib.idle_add(on_done, gen, proc, rc)
+
+        def on_chunk(g, text):
+            if g == self.shell_gen and self.preview.shell_active:
+                self.preview.append_shell_output(text)
+            return False
+
+        def on_done(g, p, rc):
+            if self.shell_proc is p:
+                self.shell_proc = None
+            if g != self.shell_gen or not self.preview.shell_active:
+                return False
+            killed = self.shell_killed
+            if not killed and rc == 0 and success_output:
+                self.preview.append_shell_output(success_output)
+            self.preview.finish_shell(rc, killed=killed)
+            if killed:
+                self.message(f"Killed: {cmd}", error=True, timeout=4)
+            else:
+                msg = f"exit {rc}: {cmd}" if rc else (done_msg or f"Done: {cmd}")
+                self.message(msg, error=rc != 0, timeout=8)
+            return False
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def act_shell(self):
         targets = self.targets()
         cwd = self.tab.cwd
@@ -1813,69 +1904,9 @@ class Window(Adw.ApplicationWindow):
             except config.ConfigError as e:
                 self.message(str(e), error=True)
                 return
-            if self.shell_proc is not None and self.shell_proc.poll() is None:
-                self._kill_shell_proc(self.shell_proc)
-                self.shell_proc = None
-
-            self.shell_gen += 1
-            gen = self.shell_gen
-            self.shell_killed = False
-            self.preview.show_shell(cmd)
-            self.message(f"$ {cmd}", timeout=0)
-
-            try:
-                proc = subprocess.Popen(
-                    ["/bin/sh", "-c", cmd, "sh", *targets], cwd=cwd, env=env,
-                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT, start_new_session=True,
-                )
-            except OSError as e:
-                msg = str(e)
-                self.preview.append_shell_output(msg + "\n")
-                self.preview.finish_shell(None, error=msg)
-                self.message(msg, error=True)
-                return
-
-            self.shell_proc = proc
-
-            def worker():
-                try:
-                    while True:
-                        chunk = os.read(proc.stdout.fileno(), 4096)
-                        if not chunk:
-                            break
-                        text = chunk.decode("utf-8", errors="replace").replace("\r\n", "\n")
-                        GLib.idle_add(on_chunk, gen, text)
-                except OSError:
-                    pass
-                finally:
-                    try:
-                        proc.stdout.close()
-                    except OSError:
-                        pass
-                    rc = proc.wait()
-                    GLib.idle_add(on_done, gen, proc, rc)
-
-            def on_chunk(g, text):
-                if g == self.shell_gen and self.preview.shell_active:
-                    self.preview.append_shell_output(text)
-                return False
-
-            def on_done(g, p, rc):
-                if self.shell_proc is p:
-                    self.shell_proc = None
-                if g != self.shell_gen or not self.preview.shell_active:
-                    return False
-                killed = self.shell_killed
-                self.preview.finish_shell(rc, killed=killed)
-                if killed:
-                    self.message(f"Killed: {cmd}", error=True, timeout=4)
-                else:
-                    msg = f"exit {rc}: {cmd}" if rc else f"Done: {cmd}"
-                    self.message(msg, error=rc != 0, timeout=8)
-                return False
-
-            threading.Thread(target=worker, daemon=True).start()
+            Window._run_shell_process(
+                self, ["/bin/sh", "-c", cmd, "sh", *targets], cmd, cwd=cwd, env=env,
+            )
 
         self.prompt("Shell  ($@ = selection)", on_submit=submit)
 
@@ -1924,6 +1955,73 @@ class Window(Adw.ApplicationWindow):
         value = GObject.Value(GObject.TYPE_STRING, text)
         self.get_clipboard().set_content(Gdk.ContentProvider.new_for_value(value))
         self.message(f"Copied: {text if len(items) == 1 else f'{len(items)} paths'}")
+
+    def _cancel_tailscale(self):
+        self.tailscale_gen = getattr(self, "tailscale_gen", 0) + 1
+        self.tailscale_discovering = False
+        if getattr(self, "tailscale_panel", None) is not None:
+            self.tailscale_panel.set_visible(False)
+
+    def _finish_tailscale_discovery(self, gen, files, devices, err):
+        if getattr(self, "closed", False) or gen != getattr(self, "tailscale_gen", 0):
+            return False
+        self.tailscale_discovering = False
+        if err:
+            self.message(err, error=True)
+            return False
+        if not devices:
+            self.message("No Tailscale devices available", error=True)
+            return False
+        self.message("")
+        self.help_panel.set_visible(False)
+        self.drives_panel.set_visible(False)
+        self.tailscale_panel.open(files, devices)
+        return False
+
+    def act_tailscale(self):
+        if self.tailscale_panel.get_visible():
+            Window._cancel_tailscale(self)
+            return
+        Window._cancel_tailscale(self)
+        targets = self.targets()
+        if not targets:
+            self.message("No files selected", error=True)
+            return
+        if any(os.path.isdir(p) for p in targets):
+            self.message("Tailscale file cp only sends files, not directories", error=True)
+            return
+        try:
+            env = config.shell_env(config.load())
+        except config.ConfigError as e:
+            self.message(str(e), error=True)
+            return
+        files = list(targets)
+        gen = self.tailscale_gen
+        self.tailscale_discovering = True
+        self.message("Looking up Tailscale devices…", timeout=0)
+
+        def worker():
+            devices, err = tailscale.list_targets(env=env)
+            GLib.idle_add(Window._finish_tailscale_discovery, self, gen, files, devices, err)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _send_tailscale(self, files, target):
+        if not files or target is None:
+            return
+        try:
+            env = config.shell_env(config.load())
+        except config.ConfigError as e:
+            self.message(str(e), error=True)
+            return
+        cmd = tailscale.format_command(files, target)
+        argv = ["tailscale", "file", "cp", "--", *files, target.target_arg]
+        n = len(files)
+        Window._run_shell_process(
+            self, argv, cmd, cwd=self.tab.cwd, env=env,
+            done_msg=f"Sent {_count(files)} to {target.name}",
+            success_output=f"Successfully sent {n} file{'s' * (n != 1)} to {target.name}\n",
+        )
 
     # find & filter
 
@@ -2435,6 +2533,7 @@ class Window(Adw.ApplicationWindow):
 
     def act_help(self):
         self.drives_panel.set_visible(False)
+        self._cancel_tailscale()
         self.help_panel.set_visible(not self.help_panel.get_visible())
 
     # drives
@@ -2444,12 +2543,14 @@ class Window(Adw.ApplicationWindow):
             self.drives_panel.set_visible(False)
             return
         self.help_panel.set_visible(False)
+        self._cancel_tailscale()
         self.drives_panel.refresh()
         self.drives_panel.set_visible(True)
 
     def act_connect_server(self):
         self.help_panel.set_visible(False)
         self.drives_panel.set_visible(False)
+        self._cancel_tailscale()
 
         def submit(uri):
             self.connect_server(uri)
@@ -2555,6 +2656,8 @@ class Window(Adw.ApplicationWindow):
         if self.pending_operations:
             self.message("A file operation is still running. Wait for it to finish before closing.", timeout=0)
             return True
+        Window._cancel_tailscale(self)
+        self.closed = True
         if self.cwd_file:
             try:
                 with open(self.cwd_file, "w") as f:
