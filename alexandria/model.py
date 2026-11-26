@@ -7,6 +7,8 @@ import time
 
 from gi.repository import Gio, GObject
 
+from .lock import is_locked_stat
+
 
 class Entry(GObject.Object):
     __gtype_name__ = "AlexandriaEntry"
@@ -25,6 +27,8 @@ class Entry(GObject.Object):
         st = st or lst
         self.is_dir = stat.S_ISDIR(st.st_mode)
         self.mode = st.st_mode
+        self.uid = st.st_uid
+        self.locked = is_locked_stat(st, lst)
         self.size = st.st_size
         # a directory's total and file count from the last dirsize scan
         self.tree_size = None
@@ -142,6 +146,8 @@ _icon_cache = {}
 
 
 def icon_for(entry):
+    if entry.locked:
+        return _themed("changes-prevent-symbolic")
     if entry.is_dir:
         return _themed("folder-symbolic")
     if entry.broken:

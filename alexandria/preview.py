@@ -459,6 +459,13 @@ class Preview(Gtk.Stack):
             self.set_visible_child_name("empty")
             return
 
+        if entry.locked:
+            self.loaded_gen = gen
+            self.diff_entry = None
+            self._set_info(entry, "Locked · press cl to unlock")
+            self.set_visible_child_name("info")
+            return
+
         if entry.is_dir:
             def work():
                 result = dir_loader(entry.path)

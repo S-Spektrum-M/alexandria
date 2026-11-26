@@ -54,6 +54,7 @@ class EntryRow(Gtk.Box):
             ("link", entry.is_link),
             ("broken", entry.broken),
             ("hidden", entry.hidden),
+            ("locked", entry.locked),
         ):
             self._toggle(cls, on)
         self.handlers = [

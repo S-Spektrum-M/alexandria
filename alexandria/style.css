@@ -49,6 +49,9 @@
 .entry.hidden {
   opacity: 0.6;
 }
+.entry.locked .name {
+  opacity: 0.7;
+}
 .entry .size {
   font-size: 0.85em;
   font-feature-settings: "tnum";

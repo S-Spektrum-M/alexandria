@@ -155,7 +155,7 @@ pop up a which-key hint.
 | `I` | view this listing's images in [Pharos](../pharos); its marks come back as the selection (`Q` in Pharos leaves it alone) |
 | `;` `Q` | shell command in cwd (selection passed as `$@`, output in preview) · dismiss / kill |
 | `T` | open a terminal here (`$ALEXANDRIA_TERMINAL`, default `alacritty`) |
-| `cc` `cd` `cf` `cn` · `ct` | copy path / dir / filename / name without ext · send to Tailscale device |
+| `cc` `cd` `cf` `cn` · `cl` · `ct` | copy path / dir / filename / name without ext · lock / unlock (polkit) · send to Tailscale device |
 | `/` `n` `N` · `?` · `s` · `f` | find in folder (smart-case) · search subfolders by name · search file contents (ripgrep) · live filter |
 | `,n ,m ,s ,e` (uppercase = reverse) · `,d` | sort by name/mtime/size/ext · dirs first |
 | `.` `R` `=` | hidden files, refresh, git diff in preview |

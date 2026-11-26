@@ -12,7 +12,7 @@ import time
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from . import clipboard as file_clipboard
-from . import config, dirsize, drives, fileops, search, tailscale, undo
+from . import config, dirsize, drives, fileops, lock, search, tailscale, undo
 from .column import FileColumn
 from .git import GitTracker, find_root
 from .keymap import KEYMAP, KeyTrie, picker_keymap, pretty_seq, with_overrides
@@ -1094,6 +1094,8 @@ class Window(Adw.ApplicationWindow):
             return
         if self.tab.search:
             self._jump(h)
+        elif h.locked:
+            self.message(f"{h.name} is locked · press cl to unlock")
         elif h.is_dir:
             self.cd(h.path)
         else:
@@ -1109,16 +1111,27 @@ class Window(Adw.ApplicationWindow):
         if self.tab.search and not self.tab.marks:
             self._jump(h)
             return
+        if h.locked and not self.tab.marks:
+            self.message(f"{h.name} is locked · press cl to unlock")
+            return
         if h.is_dir and not self.tab.marks:
             self.cd(h.path)
             return
-        files = [p for p in self.targets() if not os.path.isdir(p)] or [h.path]
+        files = [p for p in self.targets() if not os.path.isdir(p) and not lock.is_locked(p)]
+        if not files:
+            if h.locked:
+                self.message(f"{h.name} is locked · press cl to unlock")
+                return
+            files = [h.path]
         for p in files:
             self._launch(p, ask=False)
 
     def act_open_with(self):
         h = self.hovered()
         if h:
+            if h.locked:
+                self.message(f"{h.name} is locked · press cl to unlock")
+                return
             self._launch(h.path, ask=True)
 
     def _launch(self, path, ask):
@@ -1955,6 +1968,41 @@ class Window(Adw.ApplicationWindow):
         value = GObject.Value(GObject.TYPE_STRING, text)
         self.get_clipboard().set_content(Gdk.ContentProvider.new_for_value(value))
         self.message(f"Copied: {text if len(items) == 1 else f'{len(items)} paths'}")
+
+    def act_toggle_lock(self):
+        if self._refuse_in_trash():
+            return
+        targets = self.targets()
+        if not targets:
+            return
+        op, paths = lock.plan_toggle(targets)
+        verb = "Locking" if op == "lock" else "Unlocking"
+        past = "Locked" if op == "lock" else "Unlocked"
+        cancelled = False
+
+        def work():
+            nonlocal cancelled
+            try:
+                if op == "lock":
+                    return lock.lock_paths(paths)
+                return lock.unlock_paths(paths)
+            except lock.AuthCancelled:
+                cancelled = True
+                return 0, []
+
+        def done_msg(n):
+            if cancelled:
+                return "Cancelled"
+            return f"{past} {_count(paths)}" if n == len(paths) else f"{past} {n} item{'s' * (n != 1)}"
+
+        def then(result):
+            done, _errors = result
+            if done:
+                self.tab.marks.difference_update(paths)
+                self._sync_flags()
+
+        self.message(f"{verb} {_count(paths)}…", timeout=0)
+        self.run_task(work, done_msg, then=then)
 
     def _cancel_tailscale(self):
         self.tailscale_gen = getattr(self, "tailscale_gen", 0) + 1
