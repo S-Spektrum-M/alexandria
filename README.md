@@ -150,7 +150,7 @@ pop up a which-key hint.
 | `gu` · in it: `R` | folders below here holding the most data, from the last [folder size scan](#folder-sizes) · rescan now |
 | `gT` · in the trash: `r` `d`/`D` `E` | open the trash · restore, delete permanently (confirm), empty trash (confirm) |
 | `a` `r` | create (`name/` makes a dir, nested paths ok), rename (several selected: bulk rename in `$EDITOR`) |
-| `o`/`Enter` `O` | open, open with… |
+| `o`/`Enter` `O` `e` | open, open with…, open in `$EDITOR` (jumps to `:line` from `s` search) |
 | `V` | open the PDF in [Pergamon](../pergamon) at the page the preview is on (the built-in viewer if Pergamon isn't installed) |
 | `I` | view this listing's images in [Pharos](../pharos); its marks come back as the selection (`Q` in Pharos leaves it alone) |
 | `;` `Q` | shell command in cwd (selection passed as `$@`, output in preview) · dismiss / kill |
@@ -269,7 +269,7 @@ gitignored files. Results stop at 5,000.
 
 `s` searches file contents below the current folder with [ripgrep](https://github.com/BurntSushi/ripgrep)
 (`rg`). Results stream in labelled with `path:line` and selecting a result scrolls the preview
-directly to the matching line. `.` toggles hidden and gitignored files. Falls back to a built-in
+directly to the matching line; `e` opens it in `$EDITOR` at that line. `.` toggles hidden and gitignored files. Falls back to a built-in
 python text walk if `rg` is not installed.
 
 Uses [fd](https://github.com/sharkdp/fd) when installed (`fd` or `fdfind`), which skips

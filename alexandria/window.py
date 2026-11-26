@@ -1134,6 +1134,72 @@ class Window(Adw.ApplicationWindow):
                 return
             self._launch(h.path, ask=True)
 
+    def act_edit(self):
+        """Open the hovered or marked files in $EDITOR inside $ALEXANDRIA_TERMINAL."""
+        h = self.hovered()
+        if not self.tab.marks:
+            if not h:
+                return
+            if h.locked:
+                self.message(f"{h.name} is locked · press cl to unlock")
+                return
+            if h.is_dir:
+                self.message(f"{h.name} is a directory")
+                return
+            files = [h.path]
+        else:
+            unlocked = [p for p in self.targets() if not lock.is_locked(p)]
+            if not unlocked:
+                self.message("Selection is locked · press cl to unlock")
+                return
+            files = [p for p in unlocked if not os.path.isdir(p)]
+            if not files:
+                self.message("No files in selection")
+                return
+
+        line = None
+        if len(files) == 1:
+            if h and h.path == files[0]:
+                line = getattr(h, "match_line", None)
+            else:
+                for e in self.entries:
+                    if e.path == files[0]:
+                        line = getattr(e, "match_line", None)
+                        break
+
+        try:
+            env = config.shell_env(config.load())
+        except config.ConfigError as e:
+            self.message(str(e), error=True)
+            return
+        editor = config.editor_command(env)
+        if not editor:
+            self.message("Set $EDITOR to edit files", error=True)
+            return
+
+        term = env.get("ALEXANDRIA_TERMINAL") or "alacritty"
+        cmd = [term, "-e", *editor]
+        if line:
+            cmd.append(f"+{line}")
+        cmd.extend(files)
+
+        try:
+            subprocess.Popen(
+                cmd, cwd=self.tab.cwd, start_new_session=True,
+                env={**env, "ALEXANDRIA_LAUNCHED": "1"},
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except OSError as e:
+            self.message(f"{term}: {e.strerror or e}", error=True)
+            return
+
+        editor_name = os.path.basename(editor[0])
+        if len(files) == 1:
+            target = f"{os.path.basename(files[0])}:{line}" if line else os.path.basename(files[0])
+            self.message(f"Editing {target} in {editor_name}")
+        else:
+            self.message(f"Editing {len(files)} files in {editor_name}")
+
     def _launch(self, path, ask):
         launcher = Gtk.FileLauncher.new(local_file(path))
         launcher.set_always_ask(ask)

@@ -15,6 +15,7 @@ KEYMAP = [
     (["l", "<Right>"], "enter", (), "Enter directory / open file", "Navigation"),
     (["<Enter>", "o"], "open", (), "Open", "Navigation"),
     (["O"], "open_with", (), "Open with…", "Navigation"),
+    (["e"], "edit", (), "Open in $EDITOR", "Navigation"),
     (["gg", "<Home>"], "top", (), "Go to top", "Navigation"),
     (["G", "<End>"], "bottom", (), "Go to bottom", "Navigation"),
     (["<C-u>"], "half_page", (-1,), "Half page up", "Navigation"),
