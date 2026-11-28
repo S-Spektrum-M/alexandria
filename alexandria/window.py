@@ -1017,7 +1017,7 @@ class Window(Adw.ApplicationWindow):
         self.transfer_bar.set_text(text)
         return True
 
-    def run_task(self, fn, done_msg, then=None, progress=None):
+    def run_task(self, fn, done_msg, then=None, progress=None, focus=None):
         if self.pending_operations:
             self.message("Wait for the current file operation to finish", error=True)
             return
@@ -1054,7 +1054,11 @@ class Window(Adw.ApplicationWindow):
                 self.message(done_msg(done))
             if then:
                 then(result)
-            self.reload()
+            target = focus(result) if callable(focus) else focus
+            if target is not None:
+                self.reload(focus=target)
+            else:
+                self.reload()
             return False
 
         threading.Thread(target=worker, daemon=False).start()
@@ -2136,6 +2140,50 @@ class Window(Adw.ApplicationWindow):
             done_msg=f"Sent {_count(files)} to {target.name}",
             success_output=f"Successfully sent {n} file{'s' * (n != 1)} to {target.name}\n",
         )
+
+    def act_tailscale_receive(self):
+        if self._refuse_in_trash():
+            return
+        if self.pending_operations:
+            self.message("Wait for the current file operation to finish", error=True)
+            return
+        try:
+            env = config.shell_env(config.load())
+        except config.ConfigError as e:
+            self.message(str(e), error=True)
+            return
+        dest = self.tab.cwd
+        tab = self.tab
+        received = []
+
+        def work():
+            paths, err = tailscale.receive(dest, env=env)
+            received.extend(paths)
+            return len(paths), [err] if err else []
+
+        def done_msg(n):
+            if not n:
+                return "No pending Taildrop files"
+            return f"Received {_count(received)} from Taildrop"
+
+        def then(_result):
+            if received:
+                self.undo.push(
+                    f"Taildrop receive of {_count(received)}",
+                    [undo.Made(p) for p in received],
+                )
+
+        def focus(_result):
+            if not received:
+                return None
+            name = os.path.basename(received[0])
+            if self.tab is tab and self.tab.cwd == dest and not self.tab.search:
+                return name
+            tab.mem[dest] = name
+            return None
+
+        self.message("Receiving from Taildrop…", timeout=0)
+        self.run_task(work, done_msg, then=then, focus=focus)
 
     # find & filter
 

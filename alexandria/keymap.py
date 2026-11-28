@@ -66,6 +66,7 @@ KEYMAP = [
     (["cn"], "copy_path", ("stem",), "Copy filename without extension", "Operations"),
     (["cl"], "toggle_lock", (), "Lock / unlock", "Operations"),
     (["ct"], "tailscale", (), "Send to Tailscale device", "Operations"),
+    (["cT"], "tailscale_receive", (), "Receive from Taildrop", "Operations"),
     (["V"], "view_pdf", (), "Open in Pergamon at the previewed page", "Operations"),
     (["I"], "view_images", (), "View images in Pharos (marks come back as the selection)", "Operations"),
     # Find

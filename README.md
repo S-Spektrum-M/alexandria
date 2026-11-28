@@ -155,7 +155,7 @@ pop up a which-key hint.
 | `I` | view this listing's images in [Pharos](../pharos); its marks come back as the selection (`Q` in Pharos leaves it alone) |
 | `;` `Q` | shell command in cwd (selection passed as `$@`, output in preview) · dismiss / kill |
 | `T` | open a terminal here (`$ALEXANDRIA_TERMINAL`, default `alacritty`) |
-| `cc` `cd` `cf` `cn` · `cl` · `ct` | copy path / dir / filename / name without ext · lock / unlock (polkit) · send to Tailscale device |
+| `cc` `cd` `cf` `cn` · `cl` · `ct` `cT` | copy path / dir / filename / name without ext · lock / unlock (polkit) · send / receive via Taildrop |
 | `/` `n` `N` · `?` · `s` · `f` | find in folder (smart-case) · search subfolders by name · search file contents (ripgrep) · live filter |
 | `,n ,m ,s ,e` (uppercase = reverse) · `,d` | sort by name/mtime/size/ext · dirs first |
 | `.` `R` `=` | hidden files, refresh, git diff in preview |
@@ -347,6 +347,6 @@ alexandria/
   dirsize.py   scheduled folder size scan, its SQLite cache and queries
   undo.py      undo journal: recorded steps and their inverses
   fileops.py   copy/move/trash/delete/create/rename
-  tailscale.py Taildrop transfer (`ct`): target discovery and device picker
+  tailscale.py Taildrop transfer (`ct` / `cT`): send device picker and receive into cwd
   style.css
 ```

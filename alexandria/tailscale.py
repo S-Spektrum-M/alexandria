@@ -1,4 +1,4 @@
-"""Tailscale file transfer (`ct`): target discovery and the `tailscale file cp` panel."""
+"""Tailscale file transfer (`ct` / `cT`): sending and receiving via Taildrop."""
 
 import os
 import shlex
@@ -65,6 +65,32 @@ def list_targets(env=None):
         err = (proc.stderr or proc.stdout).strip()
         return [], err or f"tailscale exited with {proc.returncode}"
     return parse_targets(proc.stdout), None
+
+
+def receive(dest, env=None):
+    """Run `tailscale file get --conflict=rename <dest>` and return (new_paths, error_or_None)."""
+    try:
+        before = set(os.listdir(dest))
+    except OSError as e:
+        return [], f"{dest}: {e.strerror or e}"
+    try:
+        proc = subprocess.run(
+            ["tailscale", "file", "get", "--conflict=rename", dest],
+            capture_output=True, text=True, env=env,
+        )
+    except FileNotFoundError:
+        return [], "tailscale is not installed"
+    except OSError as e:
+        return [], f"tailscale: {e.strerror or e}"
+    try:
+        after = set(os.listdir(dest))
+    except OSError as e:
+        return [], f"{dest}: {e.strerror or e}"
+    received = [os.path.join(dest, name) for name in sorted(after - before)]
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout).strip()
+        return received, err or f"tailscale exited with {proc.returncode}"
+    return received, None
 
 
 def format_selection(paths):
