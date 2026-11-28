@@ -39,6 +39,8 @@ alexandria --pick dir --chooser-file /tmp/out             # write to a file inst
 
 In save mode, choosing an existing file asks before overwriting. Typing a directory in the prompt
 goes there. Nothing is written to the chosen path; that's left to the caller.
+Press `Ctrl-v` to jump straight to a path or copied file(s) from the clipboard (in multi-file mode,
+all pasted files are selected immediately).
 
 `--title`, `--accept-label` and `--parent-window` exist for the portal backend below.
 
@@ -142,7 +144,7 @@ pop up a which-key hint.
 | `gg` `G` · `Ctrl-u/d` · `Ctrl-b/f` | top, bottom, half page, page |
 | `H` `L` | history back / forward |
 | `K` `J` | scroll preview |
-| `gh` `gc` `gd` `gt` `g/` `gG` · `g Space` · `z` · `gm` · `gs` | goto home/config/downloads/tmp/root/git root · path prompt (Tab completes) · zoxide · drives · connect to server |
+| `gh` `gc` `gd` `gt` `g/` `gG` · `g Space` · `Ctrl-v` · `z` · `gm` · `gs` | goto home/config/downloads/tmp/root/git root · path prompt (Tab completes) · jump to clipboard path · zoxide · drives · connect to server |
 | `Space` `v` `Ctrl-a` `Ctrl-r` `Esc` | toggle select, visual mode, select all, invert, clear |
 | `y` `x` `p` `P` `Y` | yank, cut, paste, paste-overwrite, cancel yank |
 | `d` `D` | trash, delete permanently (confirm) |

@@ -1362,6 +1362,81 @@ class Window(Adw.ApplicationWindow):
 
         self.prompt("cd", start, on_submit=submit, complete=True)
 
+    def act_paste_path(self):
+        def received(paths, error):
+            if error and not paths:
+                self.message(error, error=True)
+                return
+            self._jump_to_paths(paths)
+
+        file_clipboard.read_paths(self.get_clipboard(), received)
+
+    def _jump_to_paths(self, paths):
+        picker = self.picker
+        if picker and picker.mode == "save":
+            if not paths:
+                self.message("Clipboard has no valid path", error=True)
+                return
+            p = paths[0]
+            if os.path.isdir(p):
+                self.cd(p)
+                self.act_save_prompt()
+                return
+            parent = os.path.dirname(p)
+            if os.path.isdir(parent):
+                name = os.path.basename(p)
+                if name.startswith(".") and not self.show_hidden:
+                    self.show_hidden = True
+                self.cd(parent, focus=name if os.path.lexists(p) else None)
+                self.act_save_prompt(name)
+                return
+            self.message(f"No such directory: {collapse_home(parent)}", error=True)
+            return
+
+        existing = [p for p in paths if os.path.lexists(p)]
+        if not existing:
+            self.message("Clipboard has no existing local path", error=True)
+            return
+
+        # Make sure pasted hidden or filtered targets are visible in the listing.
+        if not self.show_hidden and any(os.path.basename(p).startswith(".") for p in existing):
+            self.show_hidden = True
+        if picker and self.type_filter_on and any(
+            not os.path.isdir(p) and not picker.matches(os.path.basename(p)) for p in existing
+        ):
+            self.type_filter_on = False
+
+        if picker and picker.multiple and len(existing) > 1:
+            matched = [p for p in existing if os.path.isdir(p) == picker.wants_dir]
+            if not matched:
+                self.message(f"No {'directories' if picker.wants_dir else 'files'} on clipboard", error=True)
+                return
+            self.tab.marks = set(matched)
+            first = matched[0]
+            parent = os.path.dirname(first)
+            if parent != first:
+                self.cd(parent, focus=os.path.basename(first))
+            else:
+                self.cd(first)
+            self._refresh_marks()
+            self.message(f"Selected {len(matched)} items from clipboard (Enter to choose)")
+            return
+
+        p = existing[0]
+        if os.path.isdir(p):
+            parent = os.path.dirname(p)
+            if picker and picker.wants_dir and parent != p:
+                self.cd(parent, focus=os.path.basename(p))
+            else:
+                self.cd(p)
+        else:
+            self.cd(os.path.dirname(p), focus=os.path.basename(p))
+
+        if picker:
+            self.message(f"Ready: {os.path.basename(p) or p} (Enter to choose)")
+        else:
+            self.message(f"Jumped to {collapse_home(p)}")
+
     def act_zoxide(self):
         if not shutil.which("zoxide"):
             self.message("zoxide is not installed", error=True)

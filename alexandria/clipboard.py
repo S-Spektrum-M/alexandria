@@ -1,5 +1,7 @@
 """Desktop file clipboard formats and asynchronous GTK transport."""
 
+import os
+
 from gi.repository import Gdk, Gio, GLib
 
 GNOME_FILES = "x-special/gnome-copied-files"
@@ -73,3 +75,48 @@ def read(clipboard, callback):
         stream.read_bytes_async(65536, GLib.PRIORITY_DEFAULT, None, received)
 
     clipboard.read_async([GNOME_FILES, URI_LIST], GLib.PRIORITY_DEFAULT, None, opened)
+
+
+def parse_paths_text(text):
+    """Parse local filesystem paths or file:// URIs from plain clipboard text."""
+    if not text:
+        return []
+    paths = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if len(line) >= 2 and line[0] == line[-1] and line[0] in ("'", '"'):
+            line = line[1:-1]
+        if line.startswith("file://"):
+            path = Gio.File.new_for_uri(line).get_path()
+            if not path:
+                continue
+        else:
+            expanded = os.path.expanduser(line)
+            if not os.path.isabs(expanded):
+                continue
+            path = os.path.normpath(expanded)
+        if path not in paths:
+            paths.append(path)
+    return paths
+
+
+def read_paths(clipboard, callback):
+    """Read local file paths from file clipboard formats, falling back to plain text."""
+    def on_files(paths, _cut, error):
+        if paths and not error:
+            callback(paths, None)
+            return
+
+        def on_text(clip, result):
+            try:
+                text = clip.read_text_finish(result)
+            except GLib.Error as e:
+                callback([], e.message)
+                return
+            callback(parse_paths_text(text or ""), None)
+
+        clipboard.read_text_async(None, on_text)
+
+    read(clipboard, on_files)
