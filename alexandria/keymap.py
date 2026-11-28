@@ -50,6 +50,8 @@ KEYMAP = [
     # Operations
     (["y"], "yank", (False,), "Yank (copy)", "Operations"),
     (["x"], "yank", (True,), "Yank (cut)", "Operations"),
+    (["<C-y>"], "yank", (False, True), "Append to yank (copy)", "Operations"),
+    (["<C-x>"], "yank", (True, True), "Append to cut", "Operations"),
     (["p"], "paste", (False,), "Paste", "Operations"),
     (["P"], "paste", (True,), "Paste (overwrite)", "Operations"),
     (["Y", "X"], "unyank", (), "Cancel yank", "Operations"),

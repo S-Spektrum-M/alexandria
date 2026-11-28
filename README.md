@@ -146,7 +146,7 @@ pop up a which-key hint.
 | `K` `J` | scroll preview |
 | `gh` `gc` `gd` `gt` `g/` `gG` `gS` · `g Space` · `Ctrl-v` · `z` · `gm` · `gs` | goto home/config/downloads/tmp/root/git root/git changed files · path prompt (Tab completes) · jump to clipboard path · zoxide · drives · connect to server |
 | `Space` `v` `Ctrl-a` `Ctrl-r` `Esc` | toggle select, visual mode, select all, invert, clear |
-| `y` `x` `p` `P` `Y` | yank, cut, paste, paste-overwrite, cancel yank |
+| `y` `x` `Ctrl-y` `Ctrl-x` `p` `P` `Y` | yank, cut, append yank/cut, paste, paste-overwrite, cancel yank |
 | `d` `D` | trash, delete permanently (confirm) |
 | `u` | undo the last copy, move, trash, rename or create |
 | `gu` · in it: `R` | folders below here holding the most data, from the last [folder size scan](#folder-sizes) · rescan now |

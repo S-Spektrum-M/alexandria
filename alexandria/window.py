@@ -1594,23 +1594,45 @@ class Window(Adw.ApplicationWindow):
             self._sync_flags()
             self._update_status()
 
-    def act_yank(self, cut):
+    def act_yank(self, cut, append=False):
         if cut and self._refuse_in_trash():
             return
         targets = self.targets()
         if not targets:
             return
+        if append and self.yanked:
+            if self.yank_cut != cut:
+                self.message("Cannot mix cut and yank (Y clears)", error=True)
+                return
+            combined = list(self.yanked)
+            seen = set(combined)
+            added = 0
+            for p in targets:
+                if p not in seen:
+                    combined.append(p)
+                    seen.add(p)
+                    added += 1
+            paths = combined
+        else:
+            paths = list(targets)
+            added = len(paths)
         try:
-            self.file_clip_provider = file_clipboard.publish(self.get_clipboard(), targets, cut)
+            self.file_clip_provider = file_clipboard.publish(self.get_clipboard(), paths, cut)
         except ValueError as e:
             self.message(str(e), error=True)
             return
-        self.yanked = targets
+        self.yanked = paths
         self.yank_cut = cut
         self.visual_anchor = None
         self.tab.marks.clear()
         self._sync_flags()
-        self.message(f"{'Cut' if cut else 'Yanked'} {len(targets)} item(s)")
+        if append and len(paths) > added:
+            if added == 0:
+                self.message(f"Already {'cut' if cut else 'yanked'} ({len(paths)} total)")
+            else:
+                self.message(f"Added {added} to {'cut' if cut else 'yank'} ({len(paths)} total)")
+        else:
+            self.message(f"{'Cut' if cut else 'Yanked'} {len(paths)} item(s)")
         self._update_status()
 
     def act_unyank(self):
