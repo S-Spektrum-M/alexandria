@@ -1391,6 +1391,21 @@ class Window(Adw.ApplicationWindow):
         self.reload()
         self.message("Git changed files · Enter jump · e edit · = toggle diff · h leave", timeout=8)
 
+    def act_follow_link(self):
+        h = self.hovered()
+        if not h or not h.is_link:
+            self.message("Not a symbolic link", error=True)
+            return
+        target = os.path.realpath(h.path)
+        if not os.path.lexists(target):
+            self.message(f"Broken link → {h.link_target}", error=True)
+            return
+        if os.path.isdir(target):
+            self.cd(target)
+        else:
+            self.cd(os.path.dirname(target), focus=os.path.basename(target))
+        self.message(f"→ {collapse_home(target)}")
+
     def act_cd_prompt(self):
         start = collapse_home(self.tab.cwd).rstrip("/") + "/"
 
@@ -1676,6 +1691,46 @@ class Window(Adw.ApplicationWindow):
                         self.yanked, self.yank_cut = [], False
 
             self._transfer(sources, dest, cut, overwrite, then)
+
+        file_clipboard.read(self.get_clipboard(), received)
+
+    def act_paste_symlink(self, relative=False):
+        if self._refuse_in_trash():
+            return
+        if self.pending_operations:
+            self.message("Wait for the current file operation to finish", error=True)
+            return
+        dest = self.tab.cwd
+        generation = self.clip_generation
+        self._operation_started()
+
+        def received(sources, _cut, error):
+            self._operation_finished()
+            if generation != self.clip_generation:
+                self.message("Clipboard changed; paste again", error=True)
+                return
+            if error or not sources:
+                self.message(error or "No files on clipboard", error=True)
+                return
+
+            journal = undo.Journal()
+            created = []
+
+            def work():
+                paths, errors = fileops.symlink_paste(sources, dest, relative=relative, journal=journal)
+                created.extend(paths)
+                return len(paths), errors
+
+            def finished(_result):
+                if created:
+                    self.undo.push(f"symlink of {_count(created)}", journal.steps)
+
+            kind = "relative symlink" if relative else "symlink"
+            self.run_task(
+                work,
+                lambda n: f"Created {n} {kind}{'s' * (n != 1)}",
+                finished,
+            )
 
         file_clipboard.read(self.get_clipboard(), received)
 

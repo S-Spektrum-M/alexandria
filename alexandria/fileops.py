@@ -105,6 +105,30 @@ def unique_target(path):
         i += 1
 
 
+def symlink_paste(sources, dest_dir, relative=False, journal=None):
+    """Create symlinks in dest_dir pointing to each path in sources."""
+    created, errors = [], []
+    for src in sources:
+        if not os.path.lexists(src):
+            errors.append(f"{os.path.basename(src) or src}: no longer exists")
+            continue
+        base = os.path.basename(src.rstrip(os.sep))
+        if not base:
+            errors.append(f"Cannot symlink {src}")
+            continue
+        target = unique_target(os.path.join(dest_dir, base))
+        link_to = os.path.relpath(src, dest_dir) if relative else src
+        try:
+            os.symlink(link_to, target)
+        except OSError as e:
+            errors.append(f"{base}: {e.strerror or e}")
+            continue
+        created.append(target)
+        if journal is not None:
+            journal.made(target)
+    return created, errors
+
+
 def _remove(path):
     if os.path.isdir(path) and not os.path.islink(path):
         shutil.rmtree(path)

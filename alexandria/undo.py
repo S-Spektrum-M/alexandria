@@ -175,6 +175,9 @@ class Journal:
     def trashed(self, path):
         self.steps.append(Trashed(path))
 
+    def made(self, path):
+        self.steps.append(Made(path))
+
     def finish(self):
         """Look up where the trash put each trashed item, in one pass."""
         pending = [s for s in self.steps if isinstance(s, Trashed)]
