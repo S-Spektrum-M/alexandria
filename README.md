@@ -144,7 +144,7 @@ pop up a which-key hint.
 | `gg` `G` · `Ctrl-u/d` · `Ctrl-b/f` | top, bottom, half page, page |
 | `H` `L` | history back / forward |
 | `K` `J` | scroll preview |
-| `gh` `gc` `gd` `gt` `g/` `gG` · `g Space` · `Ctrl-v` · `z` · `gm` · `gs` | goto home/config/downloads/tmp/root/git root · path prompt (Tab completes) · jump to clipboard path · zoxide · drives · connect to server |
+| `gh` `gc` `gd` `gt` `g/` `gG` `gS` · `g Space` · `Ctrl-v` · `z` · `gm` · `gs` | goto home/config/downloads/tmp/root/git root/git changed files · path prompt (Tab completes) · jump to clipboard path · zoxide · drives · connect to server |
 | `Space` `v` `Ctrl-a` `Ctrl-r` `Esc` | toggle select, visual mode, select all, invert, clear |
 | `y` `x` `p` `P` `Y` | yank, cut, paste, paste-overwrite, cancel yank |
 | `d` `D` | trash, delete permanently (confirm) |
@@ -331,6 +331,10 @@ around inside a repo doesn't flicker.
 
 Previewing a modified, added, renamed or conflicted text file splits the preview: the file on
 top, its `git diff HEAD` below. Drag the divider to resize; `=` toggles the diff.
+
+`gS` lists all modified, staged, conflicted and untracked files in the current repository,
+labelled with their repo-relative path. `Enter` jumps to the file, `e` opens it in `$EDITOR`,
+`R` refreshes, and `h`/`gS`/`Esc` leaves.
 
 ## Layout
 

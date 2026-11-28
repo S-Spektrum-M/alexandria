@@ -33,6 +33,7 @@ KEYMAP = [
     (["gt"], "goto", ("/tmp",), "Go to /tmp", "Goto"),
     (["g/"], "goto", ("/",), "Go to /", "Goto"),
     (["gG"], "git_root", (), "Go to git root", "Goto"),
+    (["gS"], "git_status", (), "Git changed files", "Goto"),
     (["g<Space>"], "cd_prompt", (), "Jump to a path", "Goto"),
     (["<C-v>"], "paste_path", (), "Jump to path from clipboard", "Goto"),
     (["z"], "zoxide", (), "Jump with zoxide", "Goto"),

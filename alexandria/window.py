@@ -14,7 +14,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 from . import clipboard as file_clipboard
 from . import config, dirsize, drives, fileops, lock, search, tailscale, undo
 from .column import FileColumn
-from .git import GitTracker, find_root
+from .git import GitTracker, find_root, read_status
 from .keymap import KEYMAP, KeyTrie, picker_keymap, pretty_seq, with_overrides
 from .model import (
     SORT_LABELS,
@@ -113,6 +113,28 @@ class LargestState(SearchState):
 
     def __init__(self, root):
         super().__init__(root, mode="largest")
+
+
+class GitStatusState(SearchState):
+    """Changed and untracked items in the current git work tree, labelled
+    with their path relative to the repo root."""
+
+    def __init__(self, root):
+        super().__init__(root, mode="git_status")
+
+
+def _git_status_entries(root):
+    status = read_status(root)
+    if status is None:
+        return []
+    entries = []
+    for rel, code in status.changed():
+        e = Entry.from_path(os.path.join(root, rel))
+        if e:
+            e.label = rel
+            e.git = code
+            entries.append(e)
+    return entries
 
 
 def _largest_entries(root):
@@ -459,7 +481,7 @@ class Window(Adw.ApplicationWindow):
             self.path_label.set_text(collapse_home(cwd))
             GLib.timeout_add(150, self._show_loading, gen)
 
-        view = self.tab.search if isinstance(self.tab.search, (TrashState, LargestState)) else None
+        view = self.tab.search if isinstance(self.tab.search, (TrashState, LargestState, GitStatusState)) else None
 
         def work():
             cur = self._scan(cwd)
@@ -470,6 +492,8 @@ class Window(Adw.ApplicationWindow):
                 results = _trash_entries(fileops.list_trash())
             elif isinstance(view, LargestState):
                 results = _largest_entries(view.root)
+            elif isinstance(view, GitStatusState):
+                results = _git_status_entries(view.root)
             else:
                 results = None
             GLib.idle_add(self._apply_listing, gen, cwd, cur, par, focus, view, results)
@@ -704,6 +728,7 @@ class Window(Adw.ApplicationWindow):
         visual = self.visual_anchor is not None
         self.mode_label.set_text("VISUAL" if visual else "TRASH" if self._in_trash()
                                  else "LARGEST" if self._in_largest()
+                                 else "GIT" if self._in_git_status()
                                  else "RIPGREP" if (self.tab.search and self.tab.search.mode == "content")
                                  else "SEARCH" if self.tab.search else "NORMAL")
         if visual:
@@ -736,6 +761,8 @@ class Window(Adw.ApplicationWindow):
                 right.append("scanning folder sizes …")
             elif self.sizes_finished:
                 right.append(f"largest · scanned {dirsize.age(self.sizes_finished)}")
+        elif self._in_git_status():
+            right.append("git status · Enter jump · e edit")
         elif tab.search:
             state = tab.search
             prefix = "rg" if state.mode == "content" else "search"
@@ -1340,6 +1367,29 @@ class Window(Adw.ApplicationWindow):
             self.cd(root)
         else:
             self.message("Not in a git repository", error=True)
+
+    def _in_git_status(self):
+        return isinstance(self.tab.search, GitStatusState)
+
+    def act_git_status(self):
+        tab = self.tab
+        if self._in_git_status():
+            self._end_search()
+            return
+        if not self.git.enabled:
+            self.message("git is not installed", error=True)
+            return
+        root = find_root(tab.cwd)
+        if not root:
+            self.message("Not in a git repository", error=True)
+            return
+        if tab.search:
+            tab.search.stop()
+        tab.search = GitStatusState(root)
+        self.listed_dir = None
+        self.visual_anchor = None
+        self.reload()
+        self.message("Git changed files · Enter jump · e edit · = toggle diff · h leave", timeout=8)
 
     def act_cd_prompt(self):
         start = collapse_home(self.tab.cwd).rstrip("/") + "/"
@@ -2436,6 +2486,8 @@ class Window(Adw.ApplicationWindow):
             if not self.sizes_finished:
                 return "No folder sizes yet: R scans now"
             return "No scanned folders below here (R rescans)"
+        if isinstance(state, GitStatusState):
+            return "Working tree clean"
         if state.error:
             return state.error
         if not state.query:

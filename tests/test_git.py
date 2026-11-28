@@ -5,9 +5,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from alexandria.git import find_root
+from alexandria.git import RepoStatus, find_root
 from alexandria.keymap import KEYMAP, KeyTrie
-from alexandria.window import Window
+from alexandria.window import GitStatusState, Window, _git_status_entries
 
 
 class GitRootTests(unittest.TestCase):
@@ -94,6 +94,111 @@ class GitRootTests(unittest.TestCase):
             Window.act_git_root(win)
 
         win.cd.assert_not_called()
+        win.message.assert_called_once_with("Not in a git repository", error=True)
+
+
+class GitStatusViewTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def test_keymap_binds_gS_to_git_status(self):
+        trie = KeyTrie(KEYMAP)
+        self.assertEqual(trie.lookup(["g", "S"]), ("match", ("git_status", ())))
+
+    def test_repo_status_changed_excludes_ignored_and_orders_by_priority(self):
+        status = RepoStatus(
+            str(self.root),
+            "main",
+            {
+                "ignored.log": "ignored",
+                "z_untracked.txt": "untracked",
+                "b_mod.py": "modified",
+                "a_mod.py": "modified",
+                "conflict.py": "conflict",
+                "added.py": "added",
+            },
+        )
+        self.assertEqual(
+            status.changed(),
+            [
+                ("conflict.py", "conflict"),
+                ("a_mod.py", "modified"),
+                ("b_mod.py", "modified"),
+                ("added.py", "added"),
+                ("z_untracked.txt", "untracked"),
+            ],
+        )
+
+    def test_git_status_entries_builds_labelled_entries_and_skips_missing(self):
+        repo = self.root / "repo"
+        (repo / "src").mkdir(parents=True)
+        mod = repo / "src" / "app.py"
+        mod.write_text("print(1)\n")
+        untracked = repo / "notes.txt"
+        untracked.write_text("hi\n")
+
+        fake_status = RepoStatus(
+            str(repo),
+            "main",
+            {
+                "src/app.py": "modified",
+                "deleted.py": "deleted",
+                "notes.txt": "untracked",
+                "build.log": "ignored",
+            },
+        )
+        with patch("alexandria.window.read_status", return_value=fake_status):
+            entries = _git_status_entries(str(repo))
+
+        self.assertEqual([(e.label, e.git, e.path) for e in entries], [
+            ("src/app.py", "modified", str(mod)),
+            ("notes.txt", "untracked", str(untracked)),
+        ])
+
+    def test_act_git_status_enters_and_toggles_view(self):
+        repo = self.root / "repo"
+        sub = repo / "src"
+        sub.mkdir(parents=True)
+        (repo / ".git").mkdir()
+
+        tab = SimpleNamespace(cwd=str(sub), search=None)
+        win = SimpleNamespace(
+            tab=tab,
+            git=SimpleNamespace(enabled=True),
+            listed_dir=str(sub),
+            visual_anchor=1,
+            reload=Mock(),
+            message=Mock(),
+            _end_search=Mock(),
+        )
+        win._in_git_status = lambda: Window._in_git_status(win)
+
+        Window.act_git_status(win)
+        self.assertIsInstance(tab.search, GitStatusState)
+        self.assertEqual(tab.search.root, str(repo))
+        self.assertIsNone(win.listed_dir)
+        self.assertIsNone(win.visual_anchor)
+        win.reload.assert_called_once()
+
+        # Pressing gS again leaves the view
+        Window.act_git_status(win)
+        win._end_search.assert_called_once()
+
+    def test_act_git_status_outside_repo_errors(self):
+        tab = SimpleNamespace(cwd=str(self.root), search=None)
+        win = SimpleNamespace(
+            tab=tab,
+            git=SimpleNamespace(enabled=True),
+            reload=Mock(),
+            message=Mock(),
+        )
+        win._in_git_status = lambda: Window._in_git_status(win)
+        with patch("alexandria.window.find_root", return_value=None):
+            Window.act_git_status(win)
+        self.assertIsNone(tab.search)
+        win.reload.assert_not_called()
         win.message.assert_called_once_with("Not in a git repository", error=True)
 
 

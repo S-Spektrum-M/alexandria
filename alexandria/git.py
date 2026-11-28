@@ -134,6 +134,12 @@ class RepoStatus:
             d = os.path.dirname(d)
         return ""
 
+    def changed(self):
+        """Return [(rel_path, code), ...] for non-ignored items, highest priority first."""
+        items = [(rel, code) for rel, code in self.files.items() if code != "ignored"]
+        items.sort(key=lambda pair: (-PRIORITY[pair[1]], pair[0].lower()))
+        return items
+
 
 def read_status(root):
     """Run git status for the work tree at root. Returns RepoStatus or None."""
