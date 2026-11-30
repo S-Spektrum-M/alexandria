@@ -143,6 +143,22 @@ class ShellPreviewTests(unittest.TestCase):
         self.assertFalse(win.preview.shell_active)
         win.message.assert_called_with("env.PATH must be an array of strings", error=True)
 
+    def test_shell_preview_updates_carriage_return_and_ansi_progress_in_place(self):
+        preview = Preview()
+        preview.show_shell("tailscale file cp big.iso laptop:")
+
+        preview.append_shell_output("starting\r")
+        preview.append_shell_output("\n")
+        preview.append_shell_output("big.iso  10% [==        ]")
+        preview.append_shell_output("\rbig.iso  50% [=====     ]")
+        # Split ANSI escape sequence across chunks
+        preview.append_shell_output("\r\x1b[")
+        preview.append_shell_output("2K\x1b[32mdone\x1b[0m\x1b[K\n")
+
+        buf = preview.shell_view.get_buffer()
+        text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+        self.assertEqual(text, "starting\ndone\n")
+
 
 if __name__ == "__main__":
     unittest.main()

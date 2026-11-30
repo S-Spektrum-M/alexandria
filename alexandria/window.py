@@ -1,11 +1,16 @@
 """Main window: three Miller columns, a status bar and a command line."""
 
+import codecs
+import fcntl
 import os
+import pty
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 
@@ -2110,7 +2115,9 @@ class Window(Adw.ApplicationWindow):
                         pass
         threading.Thread(target=force_kill, daemon=True).start()
 
-    def _run_shell_process(self, argv, cmd, cwd=None, env=None, done_msg=None, success_output=None):
+    def _run_shell_process(
+        self, argv, cmd, cwd=None, env=None, done_msg=None, success_output=None, use_pty=False,
+    ):
         if self.shell_proc is not None and self.shell_proc.poll() is None:
             self._kill_shell_proc(self.shell_proc)
             self.shell_proc = None
@@ -2121,34 +2128,71 @@ class Window(Adw.ApplicationWindow):
         self.preview.show_shell(cmd)
         self.message(f"$ {cmd}", timeout=0)
 
+        master_fd = None
+        slave_fd = None
+        proc_env = env
+        if use_pty:
+            try:
+                master_fd, slave_fd = pty.openpty()
+                cols = self.preview.shell_columns()
+                fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, cols, 0, 0))
+            except OSError:
+                if master_fd is not None:
+                    os.close(master_fd)
+                if slave_fd is not None:
+                    os.close(slave_fd)
+                master_fd = slave_fd = None
+            else:
+                proc_env = dict(os.environ if env is None else env)
+                if proc_env.get("TERM", "") in ("", "dumb"):
+                    proc_env["TERM"] = "xterm-256color"
+
         try:
             proc = subprocess.Popen(
-                argv, cwd=cwd, env=env,
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT, start_new_session=True,
+                argv, cwd=cwd, env=proc_env,
+                stdin=subprocess.DEVNULL,
+                stdout=slave_fd if slave_fd is not None else subprocess.PIPE,
+                stderr=slave_fd if slave_fd is not None else subprocess.STDOUT,
+                start_new_session=True,
             )
         except OSError as e:
+            if master_fd is not None:
+                os.close(master_fd)
+            if slave_fd is not None:
+                os.close(slave_fd)
             msg = str(e)
             self.preview.append_shell_output(msg + "\n")
             self.preview.finish_shell(None, error=msg)
             self.message(msg, error=True)
             return
 
+        if slave_fd is not None:
+            os.close(slave_fd)
+
         self.shell_proc = proc
 
         def worker():
+            read_fd = master_fd if master_fd is not None else proc.stdout.fileno()
+            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
             try:
                 while True:
-                    chunk = os.read(proc.stdout.fileno(), 4096)
+                    chunk = os.read(read_fd, 4096)
                     if not chunk:
                         break
-                    text = chunk.decode("utf-8", errors="replace").replace("\r\n", "\n")
-                    GLib.idle_add(on_chunk, gen, text)
+                    text = decoder.decode(chunk)
+                    if text:
+                        GLib.idle_add(on_chunk, gen, text)
             except OSError:
                 pass
             finally:
+                tail = decoder.decode(b"", final=True)
+                if tail:
+                    GLib.idle_add(on_chunk, gen, tail)
                 try:
-                    proc.stdout.close()
+                    if master_fd is not None:
+                        os.close(master_fd)
+                    else:
+                        proc.stdout.close()
                 except OSError:
                     pass
                 rc = proc.wait()
@@ -2166,6 +2210,8 @@ class Window(Adw.ApplicationWindow):
                 return False
             killed = self.shell_killed
             if not killed and rc == 0 and success_output:
+                if self.preview.shell_has_partial_line():
+                    self.preview.append_shell_output("\n")
                 self.preview.append_shell_output(success_output)
             self.preview.finish_shell(rc, killed=killed)
             if killed:
@@ -2341,6 +2387,7 @@ class Window(Adw.ApplicationWindow):
             self, argv, cmd, cwd=self.tab.cwd, env=env,
             done_msg=f"Sent {_count(files)} to {target.name}",
             success_output=f"Successfully sent {n} file{'s' * (n != 1)} to {target.name}\n",
+            use_pty=True,
         )
 
     def act_tailscale_receive(self):

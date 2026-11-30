@@ -354,6 +354,43 @@ class TailscaleTests(unittest.TestCase):
         )
         win.message.assert_called_with("Sent 2 items to arihant", error=False, timeout=8)
 
+    def test_send_tailscale_uses_pty_for_stderr_progress_bars(self):
+        bindir = self._make_fake_tailscale(
+            'if [ "$1" = "file" ] && [ "$2" = "cp" ] && [ "$3" = "--targets" ]; then\n'
+            '  printf "100.97.38.1\\tarihant\\n"\n'
+            "  exit 0\n"
+            "fi\n"
+            'if [ ! -t 2 ]; then\n'
+            '  echo "stderr is not a tty" >&2\n'
+            "  exit 1\n"
+            "fi\n"
+            'if [ -z "$TERM" ] || [ "$TERM" = "dumb" ]; then\n'
+            '  echo "bad TERM: $TERM" >&2\n'
+            "  exit 1\n"
+            "fi\n"
+            'printf "\\rreport.pdf  25%% [===         ]" >&2\n'
+            'printf "\\rreport.pdf  75%% [=========   ]" >&2\n'
+            'printf "\\r\\033[2Kreport.pdf 100%% [============]" >&2\n'
+        )
+        f1 = self.root / "report.pdf"
+        f1.write_text("pdf")
+
+        env = {"PATH": f"{bindir}:/usr/bin:/bin", "TERM": ""}
+        with patch.dict(os.environ, env, clear=False):
+            win, _ = self.make_window(targets=[str(f1)])
+            win._send_tailscale([str(f1)], tailscale.Target("100.97.38.1", "arihant"))
+            self.assertTrue(win.preview.shell_active)
+            self.pump_until(lambda: win.shell_proc is None)
+            self.flush_idle()
+
+        buf = win.preview.shell_view.get_buffer()
+        out = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+        self.assertEqual(
+            out,
+            "report.pdf 100% [============]\nSuccessfully sent 1 file to arihant\n",
+        )
+        win.message.assert_called_with("Sent report.pdf to arihant", error=False, timeout=8)
+
     def _make_fake_tailscale(self, body):
         bindir = self.root / "bin"
         bindir.mkdir(exist_ok=True)

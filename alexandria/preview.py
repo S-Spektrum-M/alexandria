@@ -201,6 +201,105 @@ def load_file(entry):
     return ("info", Gio.content_type_get_description(ctype))
 
 
+class _ShellLineBuffer:
+    """Tracks the active terminal line so carriage returns and ANSI line-erase
+    sequences update progress bars in place inside the shell TextView."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.line = ""
+        self.col = 0
+        self.esc = ""
+
+    def _write_text(self, s):
+        if not s:
+            return
+        if self.col > len(self.line):
+            self.line += " " * (self.col - len(self.line))
+        end = self.col + len(s)
+        self.line = self.line[:self.col] + s + self.line[end:]
+        self.col = end
+
+    def _handle_csi(self, params, final):
+        if final == "K":  # EL - Erase in Line
+            mode = int(params) if params.isdigit() else 0
+            if mode == 0:
+                self.line = self.line[:self.col]
+            elif mode == 1:
+                self.line = (" " * min(self.col, len(self.line))) + self.line[self.col:]
+            elif mode == 2:
+                self.line = ""
+        elif final == "G":  # CHA - Cursor Horizontal Absolute (1-based)
+            n = int(params) if params.isdigit() and int(params) > 0 else 1
+            self.col = n - 1
+        elif final == "C":  # CUF - Cursor Forward
+            n = int(params) if params.isdigit() and int(params) > 0 else 1
+            self.col += n
+        elif final == "D":  # CUB - Cursor Back
+            n = int(params) if params.isdigit() and int(params) > 0 else 1
+            self.col = max(0, self.col - n)
+
+    def feed(self, text):
+        """Process a chunk of terminal output and return (committed_lines, current_line)."""
+        data = self.esc + text
+        self.esc = ""
+        committed = []
+        i = 0
+        n = len(data)
+        while i < n:
+            ch = data[i]
+            if ch == "\x1b":
+                if i + 1 >= n:
+                    self.esc = data[i:]
+                    break
+                nxt = data[i + 1]
+                if nxt == "[":  # CSI sequence
+                    j = i + 2
+                    while j < n and not (0x40 <= ord(data[j]) <= 0x7E):
+                        j += 1
+                    if j >= n:
+                        self.esc = data[i:]
+                        break
+                    self._handle_csi(data[i + 2:j], data[j])
+                    i = j + 1
+                elif nxt == "]":  # OSC sequence (BEL or ST terminated)
+                    j = i + 2
+                    while j < n:
+                        if data[j] == "\x07":
+                            j += 1
+                            break
+                        if data[j] == "\x1b" and j + 1 < n and data[j + 1] == "\\":
+                            j += 2
+                            break
+                        j += 1
+                    else:
+                        self.esc = data[i:]
+                        break
+                    i = j
+                else:
+                    i += 2
+            elif ch == "\r":
+                self.col = 0
+                i += 1
+            elif ch == "\n":
+                committed.append(self.line + "\n")
+                self.line = ""
+                self.col = 0
+                i += 1
+            elif ch == "\b":
+                self.col = max(0, self.col - 1)
+                i += 1
+            else:
+                j = i + 1
+                while j < n and data[j] not in "\x1b\r\n\b":
+                    j += 1
+                self._write_text(data[i:j])
+                i = j
+        return "".join(committed), self.line
+
+
 class Preview(Gtk.Stack):
     def __init__(self):
         super().__init__(hexpand=True, vexpand=True)
@@ -355,6 +454,7 @@ class Preview(Gtk.Stack):
         # Shell command output preview
         self.shell_active = False
         self.on_dismiss_shell = None
+        self._shell_buf = _ShellLineBuffer()
 
         self.shell_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.shell_box.add_css_class("alex-shell-box")
@@ -404,6 +504,7 @@ class Preview(Gtk.Stack):
     def show_shell(self, cmd, status="running… (Q to kill)"):
         self.gen += 1
         self.shell_active = True
+        self._shell_buf.reset()
         self.shell_cmd_label.set_text(f"$ {cmd}")
         self.shell_status_label.set_text(status)
         self.shell_status_label.remove_css_class("error")
@@ -411,21 +512,43 @@ class Preview(Gtk.Stack):
         self.shell_view.set_buffer(buf)
         self.set_visible_child_name("shell")
 
+    def shell_columns(self, default=80):
+        width = self.shell_view.get_width()
+        if width <= 0:
+            return default
+        avail = width - self.shell_view.get_left_margin() - self.shell_view.get_right_margin()
+        if avail <= 0:
+            return default
+        layout = self.shell_view.create_pango_layout("0")
+        char_w, _ = layout.get_pixel_size()
+        if char_w <= 0:
+            return default
+        return max(40, avail // char_w)
+
+    def shell_has_partial_line(self):
+        return bool(self._shell_buf.line)
+
     def append_shell_output(self, text):
-        if not self.shell_active:
+        if not self.shell_active or not text:
             return
+        committed, current = self._shell_buf.feed(text)
         buf = self.shell_view.get_buffer()
         end_iter = buf.get_end_iter()
-        buf.insert(end_iter, text, -1)
+        line_start = end_iter.copy()
+        line_start.set_line_offset(0)
+        buf.delete(line_start, end_iter)
+        buf.insert(line_start, committed + current, -1)
         adj = self.shell_scroll.get_vadjustment()
         adj.set_value(max(adj.get_lower(), adj.get_upper() - adj.get_page_size()))
 
     def set_shell_output(self, text):
         if not self.shell_active:
             return
+        self._shell_buf.reset()
         buf = Gtk.TextBuffer()
-        buf.set_text(text, -1)
         self.shell_view.set_buffer(buf)
+        if text:
+            self.append_shell_output(text)
 
     def finish_shell(self, returncode, killed=False, error=None):
         if not self.shell_active:
